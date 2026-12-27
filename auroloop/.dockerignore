@@ -1,0 +1,95 @@
+# Ignore everything by default, selectively add things to context
+*
+
+# Documentation (for embeddings/search)
+!docs/
+
+# Platform - Libs
+!auroloop_platform/auroloop_libs/
+
+# Platform - Backend
+!auroloop_platform/backend/
+
+# Platform - Skills catalog (marketplace skills and the expert roster)
+!auroloop_platform/catalog/
+
+# Platform - Frontend
+!auroloop_platform/frontend/
+
+# Classic - Auroloop
+!classic/original_auroloop/auroloop/
+!classic/original_auroloop/pyproject.toml
+!classic/original_auroloop/poetry.lock
+!classic/original_auroloop/README.md
+!classic/original_auroloop/tests/
+
+# Classic - Benchmark
+!classic/benchmark/agbenchmark/
+!classic/benchmark/pyproject.toml
+!classic/benchmark/poetry.lock
+!classic/benchmark/README.md
+
+# Classic - Forge
+!classic/forge/
+!classic/forge/pyproject.toml
+!classic/forge/poetry.lock
+!classic/forge/README.md
+
+# Classic - Frontend
+!classic/frontend/build/web/
+
+# Explicitly re-ignore unwanted files from whitelisted directories
+# Note: These patterns MUST come after the whitelist rules to take effect
+
+# Hidden files and directories (but keep frontend .env files needed for build)
+**/.*
+!auroloop_platform/frontend/.env
+!auroloop_platform/frontend/.env.default
+!auroloop_platform/frontend/.env.production
+
+# Python artifacts
+**/__pycache__/
+**/*.pyc
+**/*.pyo
+**/.venv/
+**/.ruff_cache/
+**/.pytest_cache/
+**/.coverage
+**/htmlcov/
+
+# Node artifacts
+**/node_modules/
+**/.next/
+**/storybook-static/
+**/playwright-report/
+**/test-results/
+
+# Build artifacts
+**/dist/
+**/build/
+!auroloop_platform/frontend/src/**/build/
+**/target/
+
+# Logs and temp files
+**/*.log
+**/*.tmp
+
+# Frontend tests, stories and their configs. No image builds or runs them (CI
+# runs Playwright and Vitest from the checkout), and while they were in the
+# context every test-only change rebuilt Next.js from scratch. Keep in sync
+# with auroloop_platform/single-container/Dockerfile.dockerignore;
+# .github/scripts/test_frontend_build_context.py checks both.
+auroloop_platform/frontend/**/__tests__/
+auroloop_platform/frontend/**/*.test.*
+auroloop_platform/frontend/**/*.spec.*
+auroloop_platform/frontend/**/*.stories.*
+auroloop_platform/frontend/src/playwright/
+auroloop_platform/frontend/src/tests/
+auroloop_platform/frontend/src/mocks/
+auroloop_platform/frontend/coverage/
+auroloop_platform/frontend/playwright*.config.ts
+auroloop_platform/frontend/vitest.config.mts
+auroloop_platform/frontend/test-runner-jest.config.js
+# The perf scripts import the Playwright page objects left out above, and
+# `next build` type-checks every .ts file it gets, so they stay out too.
+auroloop_platform/frontend/scripts/perf/

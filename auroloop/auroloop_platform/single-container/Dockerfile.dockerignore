@@ -1,0 +1,52 @@
+# This image combines frontend and appliance files. The backend target has its
+# own Bake context. No env file belongs in this context or exported cache.
+*
+
+!auroloop_platform/frontend/
+!auroloop_platform/single-container/
+!auroloop_platform/db/init/00-init.sql
+!auroloop_platform/LICENSE.md
+
+**/.*
+
+**/__pycache__/
+**/*.pyc
+**/*.pyo
+**/.venv/
+**/.ruff_cache/
+**/.pytest_cache/
+**/.coverage
+**/htmlcov/
+
+**/node_modules/
+**/.next/
+**/coverage/
+**/storybook-static/
+**/playwright-report/
+**/test-results/
+**/next-env.d.ts
+**/tsconfig.tsbuildinfo
+**/src/app/api/__generated__/
+
+**/dist/
+**/build/
+!auroloop_platform/frontend/src/**/build/
+**/target/
+
+**/*.log
+**/*.tmp
+
+# Frontend tests, stories and their configs; keep in sync with /.dockerignore.
+auroloop_platform/frontend/**/__tests__/
+auroloop_platform/frontend/**/*.test.*
+auroloop_platform/frontend/**/*.spec.*
+auroloop_platform/frontend/**/*.stories.*
+auroloop_platform/frontend/src/playwright/
+auroloop_platform/frontend/src/tests/
+auroloop_platform/frontend/src/mocks/
+auroloop_platform/frontend/coverage/
+auroloop_platform/frontend/playwright*.config.ts
+auroloop_platform/frontend/vitest.config.mts
+auroloop_platform/frontend/test-runner-jest.config.js
+# The perf scripts import the Playwright page objects; see /.dockerignore.
+auroloop_platform/frontend/scripts/perf/
