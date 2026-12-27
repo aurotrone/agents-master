@@ -1,0 +1,56 @@
+"""SKY-9718 — per-prompt token breakdown plumbing tests.
+
+Covers the AakashContext ferry: prompt-build site writes, LLM-handler
+log site reads + clears. Doesn't run the actual LLM call — just the
+breakdown plumbing helper and the prompt_engine writer.
+"""
+
+from unittest.mock import MagicMock
+
+from aakash.forge.sdk.api.llm.api_handler_factory import _consume_prompt_breakdown
+from aakash.forge.sdk.core import aakash_context
+from aakash.forge.sdk.core.aakash_context import AakashContext
+
+
+def test_consume_prompt_breakdown_extracts_and_clears() -> None:
+    ctx = AakashContext()
+    ctx.last_prompt_breakdown = {
+        "total_tokens_local": 50000,
+        "template_name": "check-user-goal",
+    }
+    out = _consume_prompt_breakdown(ctx)
+    assert out == {
+        "total_tokens_local": 50000,
+        "prompt_template_name": "check-user-goal",
+    }
+    # Cleared so the next LLM call doesn't inherit a stale value.
+    assert ctx.last_prompt_breakdown is None
+
+
+def test_load_prompt_with_elements_writes_breakdown_to_context() -> None:
+    """End-to-end: load_prompt_with_elements_tracked stashes the local token count."""
+    from aakash.utils.prompt_engine import load_prompt_with_elements_tracked
+
+    ctx = AakashContext()
+    token = aakash_context._context.set(ctx)
+    try:
+        # Fake element-tree builder + prompt engine — we only care about plumbing.
+        builder = MagicMock()
+        builder.build_element_tree.return_value = "<html><body>" + "x" * 1000 + "</body></html>"
+        builder.support_economy_elements_tree.return_value = False
+
+        engine = MagicMock()
+        # Render a small prompt so we don't hit the economy-tree fallback.
+        engine.load_prompt.return_value = "system\n" + builder.build_element_tree.return_value + "\nuser"
+
+        load_prompt_with_elements_tracked(
+            element_tree_builder=builder,
+            prompt_engine=engine,
+            template_name="check-user-goal",
+        )
+
+        assert ctx.last_prompt_breakdown is not None
+        assert ctx.last_prompt_breakdown["total_tokens_local"] > 0
+        assert ctx.last_prompt_breakdown["template_name"] == "check-user-goal"
+    finally:
+        aakash_context._context.reset(token)

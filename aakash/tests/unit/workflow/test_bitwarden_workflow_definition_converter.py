@@ -1,0 +1,41 @@
+import pytest
+
+from aakash.forge.sdk.workflow.exceptions import WorkflowParameterMissingRequiredValue
+from aakash.forge.sdk.workflow.workflow_definition_converter import convert_workflow_definition
+from aakash.schemas.workflows import BitwardenLoginCredentialParameterYAML, WorkflowDefinitionYAML
+
+
+def _bitwarden_login_parameter(
+    *,
+    bitwarden_collection_id: str | None,
+    bitwarden_item_id: str | None,
+    url_parameter_key: str | None,
+) -> BitwardenLoginCredentialParameterYAML:
+    return BitwardenLoginCredentialParameterYAML(
+        key="login",
+        bitwarden_client_id_aws_secret_key="client_id_secret",
+        bitwarden_client_secret_aws_secret_key="client_secret_secret",
+        bitwarden_master_password_aws_secret_key="master_password_secret",
+        bitwarden_collection_id=bitwarden_collection_id,
+        bitwarden_item_id=bitwarden_item_id,
+        url_parameter_key=url_parameter_key,
+    )
+
+
+def test_bitwarden_login_collection_only_still_requires_url_parameter_key() -> None:
+    workflow_definition = WorkflowDefinitionYAML(
+        parameters=[
+            _bitwarden_login_parameter(
+                bitwarden_collection_id="collection-id",
+                bitwarden_item_id=None,
+                url_parameter_key=None,
+            )
+        ],
+        blocks=[],
+    )
+
+    with pytest.raises(WorkflowParameterMissingRequiredValue) as exc_info:
+        convert_workflow_definition(workflow_definition_yaml=workflow_definition, workflow_id="workflow-id")
+
+    assert "workflow_parameter_key: login" in str(exc_info.value)
+    assert "Required value: url_parameter_key" in str(exc_info.value)

@@ -1,0 +1,637 @@
+---
+title: "Browsers"
+description: "Launch or connect to a browser and get pages to automate."
+slug: sdk-reference/browser-automation/browsers
+keywords:
+  - "launch_cloud_browser"
+  - "playwright"
+  - "cdp"
+  - "AakashBrowser"
+---
+
+{/* Generated from the Aakash SDK source (signatures and docstrings). Do not edit by hand; change the SDK docstrings. */}
+
+Browser automation drives a Playwright browser with AI added on top. Start from a `Aakash` client, get a `AakashBrowser`, then a page.
+
+## Launch or connect
+
+### aakash.launch_cloud_browser
+
+Launch a new cloud-hosted browser session.
+
+This creates a new browser session in Aakash's cloud infrastructure and connects to it.
+
+<CodeGroup>
+```python Python
+await aakash.launch_cloud_browser(
+    *,
+    timeout: int | None = None,
+    proxy_location: ProxyLocationInput = None,
+    extensions: list[Extensions] | None = None,
+    browser_profile_id: str | None = None,
+    browser_type: PersistentBrowserType | None = None,
+    generate_browser_profile: bool = False,
+    browser_settings: BrowserSettings | None = None,
+    needs_live_view: bool | None = None,
+    bot_protection: BotProtection | None = None,
+) -> AakashBrowser
+```
+
+```typescript TypeScript
+aakash.launchCloudBrowser(options?: { timeout?: number; proxyLocation?: ProxyLocation; }): Promise<AakashBrowser>
+```
+</CodeGroup>
+
+**Parameters**
+
+<ParamField path={"timeout"} type={"int | None"}>
+Timeout in minutes for the session. Timeout is applied after the session is started. Must be between 5 and 240; values above 240 are rejected with a 400. Defaults to 60.
+
+Default: `None`
+</ParamField>
+
+<ParamField path={"proxy_location"} type={"ProxyLocationInput"}>
+Geographic proxy location to route the browser traffic through. This is only available in Aakash Cloud.
+
+Default: `None` · TypeScript: `proxyLocation`
+</ParamField>
+
+<ParamField path={"extensions"} type={"list[Extensions] | None"}>
+Browser extensions to install in the session.
+
+Default: `None` · Python only
+</ParamField>
+
+<ParamField path={"browser_profile_id"} type={"str | None"}>
+Browser profile ID to load into the session.
+
+Default: `None` · Python only
+</ParamField>
+
+<ParamField path={"browser_type"} type={"PersistentBrowserType | None"}>
+Browser engine for the session (msedge, chrome, or stealth-chromium).
+
+Default: `None` · Python only
+</ParamField>
+
+<ParamField path={"generate_browser_profile"} type={"bool"}>
+Save the session's browser state when it ends, so a browser profile can be created from the session.
+
+Default: `False` · Python only
+</ParamField>
+
+<ParamField path={"browser_settings"} type={"BrowserSettings | None"}>
+Settings applied when the session's browser is created. A timezone_id here takes precedence over the timezone implied by proxy_location.
+
+Default: `None` · Python only
+</ParamField>
+
+<ParamField path={"needs_live_view"} type={"bool | None"}>
+Whether a person will watch this session's browser live.
+
+Default: `None` · Python only
+</ParamField>
+
+<ParamField path={"bot_protection"} type={"BotProtection | None"}>
+The bot protection the target site uses, such as a captcha, when known.
+
+Default: `None` · Python only
+</ParamField>
+
+**Returns** `AakashBrowser` · TypeScript `Promise<AakashBrowser>` — A browser instance connected to the new cloud session.
+
+**Example**
+
+<CodeGroup>
+```python Python
+import asyncio
+
+from aakash import Aakash
+
+
+async def main() -> None:
+    aakash = Aakash(api_key="YOUR_API_KEY")
+    result = await aakash.launch_cloud_browser()
+    print(result)
+
+
+asyncio.run(main())
+```
+
+```typescript TypeScript
+import { Aakash } from "@aakash/client";
+
+const aakash = new Aakash({ apiKey: "YOUR_API_KEY" });
+const result = await aakash.launchCloudBrowser();
+console.log(result);
+```
+</CodeGroup>
+
+---
+
+### aakash.use_cloud_browser
+
+Get or create a cloud browser session.
+
+This method attempts to reuse the most recent available cloud browser session.
+If no session exists, it creates a new one. This is useful for cost efficiency
+and session persistence.
+
+<CodeGroup>
+```python Python
+await aakash.use_cloud_browser(
+    *,
+    timeout: int | None = None,
+    proxy_location: ProxyLocationInput = None,
+) -> AakashBrowser
+```
+
+```typescript TypeScript
+aakash.useCloudBrowser(options?: { timeout?: number; proxyLocation?: ProxyLocation; }): Promise<AakashBrowser>
+```
+</CodeGroup>
+
+**Parameters**
+
+<ParamField path={"timeout"} type={"int | None"}>
+Timeout in minutes for the session. Timeout is applied after the session is started. Must be between 5 and 240; values above 240 are rejected with a 400. Defaults to 60. Only used when creating a new session.
+
+Default: `None`
+</ParamField>
+
+<ParamField path={"proxy_location"} type={"ProxyLocationInput"}>
+Geographic proxy location to route the browser traffic through. This is only available in Aakash Cloud. Only used when creating a new session.
+
+Default: `None` · TypeScript: `proxyLocation`
+</ParamField>
+
+**Returns** `AakashBrowser` · TypeScript `Promise<AakashBrowser>` — A browser instance connected to an existing or new cloud session.
+
+**Example**
+
+<CodeGroup>
+```python Python
+import asyncio
+
+from aakash import Aakash
+
+
+async def main() -> None:
+    aakash = Aakash(api_key="YOUR_API_KEY")
+    result = await aakash.use_cloud_browser()
+    print(result)
+
+
+asyncio.run(main())
+```
+
+```typescript TypeScript
+import { Aakash } from "@aakash/client";
+
+const aakash = new Aakash({ apiKey: "YOUR_API_KEY" });
+const result = await aakash.useCloudBrowser();
+console.log(result);
+```
+</CodeGroup>
+
+---
+
+### aakash.connect_to_cloud_browser_session
+
+Connect to an existing cloud-hosted browser session by ID.
+
+<CodeGroup>
+```python Python
+await aakash.connect_to_cloud_browser_session(
+    browser_session_id: str,
+) -> AakashBrowser
+```
+
+```typescript TypeScript
+aakash.connectToCloudBrowserSession(browserSessionId: string): Promise<AakashBrowser>
+```
+</CodeGroup>
+
+**Parameters**
+
+<ParamField path={"browser_session_id"} type={"str"} required>
+The ID of the cloud browser session to connect to.
+
+TypeScript: `browserSessionId`
+</ParamField>
+
+**Returns** `AakashBrowser` · TypeScript `Promise<AakashBrowser>` — A browser instance connected to the cloud session.
+
+**Example**
+
+<CodeGroup>
+```python Python
+import asyncio
+
+from aakash import Aakash
+
+
+async def main() -> None:
+    aakash = Aakash(api_key="YOUR_API_KEY")
+    result = await aakash.connect_to_cloud_browser_session(browser_session_id="pbs_123")
+    print(result)
+
+
+asyncio.run(main())
+```
+
+```typescript TypeScript
+import { Aakash } from "@aakash/client";
+
+const aakash = new Aakash({ apiKey: "YOUR_API_KEY" });
+const result = await aakash.connectToCloudBrowserSession("pbs_123");
+console.log(result);
+```
+</CodeGroup>
+
+---
+
+### aakash.connect_to_browser_over_cdp
+
+Connect to an existing browser instance via Chrome DevTools Protocol (CDP).
+
+Use this to connect to a browser that's already running with CDP enabled,
+whether local or remote.
+
+<CodeGroup>
+```python Python
+await aakash.connect_to_browser_over_cdp(cdp_url: str) -> AakashBrowser
+```
+
+```typescript TypeScript
+aakash.connectToBrowserOverCdp(cdpUrl: string): Promise<AakashBrowser>
+```
+</CodeGroup>
+
+**Parameters**
+
+<ParamField path={"cdp_url"} type={"str"} required>
+The CDP WebSocket URL (e.g., "http://localhost:9222").
+
+TypeScript: `cdpUrl`
+</ParamField>
+
+**Returns** `AakashBrowser` · TypeScript `Promise<AakashBrowser>` — A browser instance connected to the existing browser.
+
+**Example**
+
+<CodeGroup>
+```python Python
+import asyncio
+
+from aakash import Aakash
+
+
+async def main() -> None:
+    aakash = Aakash(api_key="YOUR_API_KEY")
+    result = await aakash.connect_to_browser_over_cdp(cdp_url="http://localhost:9222")
+    print(result)
+
+
+asyncio.run(main())
+```
+
+```typescript TypeScript
+import { Aakash } from "@aakash/client";
+
+const aakash = new Aakash({ apiKey: "YOUR_API_KEY" });
+const result = await aakash.connectToBrowserOverCdp("http://localhost:9222");
+console.log(result);
+```
+</CodeGroup>
+
+---
+
+### aakash.launch_local_browser
+
+Launch a new local Chromium browser with Chrome DevTools Protocol (CDP) enabled.
+
+This method launches a browser on your local machine with remote debugging enabled,
+allowing Aakash to control it via CDP. Useful for development and debugging.
+
+<Note>Python only: the TypeScript SDK has no equivalent.</Note>
+
+<CodeGroup>
+```python Python
+await aakash.launch_local_browser(
+    *,
+    headless: bool = False,
+    port: int | None = None,
+    args: list[str] | None = None,
+    user_data_dir: str | None = None,
+) -> AakashBrowser
+```
+</CodeGroup>
+
+**Parameters**
+
+<ParamField path={"headless"} type={"bool"}>
+Whether to run the browser in headless mode. Defaults to False.
+
+Default: `False`
+</ParamField>
+
+<ParamField path={"port"} type={"int | None"}>
+The port number for the CDP endpoint. Anonymous launches use an OS-assigned port; explicitly configured launches retain DEFAULT_CDP_PORT.
+
+Default: `None`
+</ParamField>
+
+<ParamField path={"args"} type={"list[str] | None"}>
+Additional command-line arguments to pass to Chromium. Defaults to None. Example: ["--disable-blink-features=AutomationControlled", "--window-size=1920,1080"]
+
+Default: `None`
+</ParamField>
+
+<ParamField path={"user_data_dir"} type={"str | None"}>
+Default: `None`
+</ParamField>
+
+**Returns** `AakashBrowser` — A browser instance with Aakash capabilities.
+
+**Example**
+
+<CodeGroup>
+```python Python
+import asyncio
+
+from aakash import Aakash
+
+
+async def main() -> None:
+    aakash = Aakash(api_key="YOUR_API_KEY")
+    result = await aakash.launch_local_browser()
+    print(result)
+
+
+asyncio.run(main())
+```
+</CodeGroup>
+
+---
+
+### aakash.aclose
+
+Close Playwright, embedded server resources, and release all handles.
+
+<CodeGroup>
+```python Python
+await aakash.aclose() -> None
+```
+
+```typescript TypeScript
+aakash.close(): Promise<void>
+```
+</CodeGroup>
+
+**Returns** `None` · TypeScript `Promise<void>`
+
+**Example**
+
+<CodeGroup>
+```python Python
+import asyncio
+
+from aakash import Aakash
+
+
+async def main() -> None:
+    aakash = Aakash(api_key="YOUR_API_KEY")
+    await aakash.aclose()
+
+
+asyncio.run(main())
+```
+
+```typescript TypeScript
+import { Aakash } from "@aakash/client";
+
+const aakash = new Aakash({ apiKey: "YOUR_API_KEY" });
+await aakash.close();
+```
+</CodeGroup>
+
+## Pages
+
+### browser.get_working_page
+
+Get the most recent page or create a new one if none exists.
+
+This method returns the last page in the browser context, or creates a new page
+if the context has no pages. This is useful for continuing work on an existing
+page without creating unnecessary new tabs.
+
+<CodeGroup>
+```python Python
+await browser.get_working_page() -> AakashBrowserPage
+```
+
+```typescript TypeScript
+browser.getWorkingPage(): Promise<AakashBrowserPage>
+```
+</CodeGroup>
+
+**Returns** `AakashBrowserPage` · TypeScript `Promise<AakashBrowserPage>` — The most recent page wrapped with Aakash capabilities.
+
+**Example**
+
+<CodeGroup>
+```python Python
+import asyncio
+
+from aakash import Aakash
+
+
+async def main() -> None:
+    aakash = Aakash(api_key="YOUR_API_KEY")
+    browser = await aakash.launch_cloud_browser()
+    result = await browser.get_working_page()
+    print(result)
+    await browser.close()
+
+
+asyncio.run(main())
+```
+
+```typescript TypeScript
+import { Aakash } from "@aakash/client";
+
+const aakash = new Aakash({ apiKey: "YOUR_API_KEY" });
+const browser = await aakash.launchCloudBrowser();
+const result = await browser.getWorkingPage();
+console.log(result);
+await browser.close();
+```
+</CodeGroup>
+
+---
+
+### browser.new_page
+
+Create a new page (tab) in the browser context.
+
+This method always creates a new page, similar to opening a new tab in a browser.
+The new page will have both Playwright's standard API and Aakash's AI capabilities.
+
+<CodeGroup>
+```python Python
+await browser.new_page() -> AakashBrowserPage
+```
+
+```typescript TypeScript
+browser.newPage(): Promise<AakashBrowserPage>
+```
+</CodeGroup>
+
+**Returns** `AakashBrowserPage` · TypeScript `Promise<AakashBrowserPage>` — A new page wrapped with Aakash capabilities.
+
+**Example**
+
+<CodeGroup>
+```python Python
+import asyncio
+
+from aakash import Aakash
+
+
+async def main() -> None:
+    aakash = Aakash(api_key="YOUR_API_KEY")
+    browser = await aakash.launch_cloud_browser()
+    result = await browser.new_page()
+    print(result)
+    await browser.close()
+
+
+asyncio.run(main())
+```
+
+```typescript TypeScript
+import { Aakash } from "@aakash/client";
+
+const aakash = new Aakash({ apiKey: "YOUR_API_KEY" });
+const browser = await aakash.launchCloudBrowser();
+const result = await browser.newPage();
+console.log(result);
+await browser.close();
+```
+</CodeGroup>
+
+---
+
+### browser.get_page_for
+
+Wrap an existing Playwright Page with Aakash capabilities.
+
+Use this to create a AakashBrowserPage for a specific tab when you
+already have a reference to the raw Playwright Page object.
+
+<Note>Python only: the TypeScript SDK has no equivalent.</Note>
+
+<CodeGroup>
+```python Python
+await browser.get_page_for(page: Page) -> AakashBrowserPage
+```
+</CodeGroup>
+
+**Parameters**
+
+<ParamField path={"page"} type={"Page"} required>
+</ParamField>
+
+**Returns** `AakashBrowserPage`
+
+**Example**
+
+<CodeGroup>
+```python Python
+import asyncio
+
+from aakash import Aakash
+
+
+async def main() -> None:
+    aakash = Aakash(api_key="YOUR_API_KEY")
+    browser = await aakash.launch_cloud_browser()
+    result = await browser.get_page_for(page=browser.pages[0])
+    print(result)
+    await browser.close()
+
+
+asyncio.run(main())
+```
+</CodeGroup>
+
+---
+
+### browser.close
+
+Close the browser and optionally close the browser session.
+
+This method closes the browser context. If the browser is associated with a
+cloud browser session (has a browser_session_id), it will also close the
+browser session via the API, marking it as completed.
+
+<CodeGroup>
+```python Python
+await browser.close(**kwargs: Any) -> None
+```
+
+```typescript TypeScript
+browser.close(): Promise<void>
+```
+</CodeGroup>
+
+**Parameters**
+
+<ParamField path={"**kwargs"} type={"Any"}>
+Arguments passed to the underlying BrowserContext.close() method.
+
+Sent only when you pass it · Python only
+</ParamField>
+
+**Returns** `None` · TypeScript `Promise<void>`
+
+**Example**
+
+<CodeGroup>
+```python Python
+import asyncio
+
+from aakash import Aakash
+
+
+async def main() -> None:
+    aakash = Aakash(api_key="YOUR_API_KEY")
+    browser = await aakash.launch_cloud_browser()
+    await browser.close()
+
+
+asyncio.run(main())
+```
+
+```typescript TypeScript
+import { Aakash } from "@aakash/client";
+
+const aakash = new Aakash({ apiKey: "YOUR_API_KEY" });
+const browser = await aakash.launchCloudBrowser();
+await browser.close();
+```
+</CodeGroup>
+
+---
+
+## Browser properties
+
+| Property | TypeScript | Type | Description |
+|---|---|---|---|
+| `browser.browser_session_id` | `browserSessionId` | `str \| None` | ID of the cloud browser session (`pbs_…`), or `None` for a local or CDP browser. |
+| `browser.browser_address` | `browserAddress` | `str \| None` | CDP address the browser was connected through, if any. |
+| `browser.app_url` | — | `str \| None` | Link to watch the cloud session live in the Aakash app, if any. |
+| `browser.local_cdp_port` | — | `int \| None` | CDP port of a browser started by `launch_local_browser`. |
+| `browser.local_user_data_dir` | — | `str \| None` | Chrome user-data directory of a browser started by `launch_local_browser`. |
+| `browser.aakash` | `aakash` | `Aakash` | The `Aakash` client this browser belongs to. |

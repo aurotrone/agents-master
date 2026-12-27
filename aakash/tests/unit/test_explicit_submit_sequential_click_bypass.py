@@ -1,0 +1,455 @@
+"""SKY-12939 Lane B: explicit-submit bypass of the dropdown sequential-click rescrape.
+
+Positive allowlist only — exact ``button[type=submit]`` / ``input[type=submit]``
+after target resolution/retargeting. Every ambiguous, dropdown, link, checkbox,
+custom control, missing-type, or read-error case must fall through to the
+existing ``handle_sequential_click_for_dropdown`` path.
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from collections.abc import Callable
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+import aakash.webeye.actions.handler as handler_module
+from aakash.forge.agent_functions import AgentFunction
+from aakash.forge.sdk.models import StepStatus
+from aakash.webeye.actions.actions import ActionStatus, ActionType, ClickAction
+from aakash.webeye.actions.handler import (
+    ActionHandler,
+    handle_click_action,
+    handle_sequential_click_with_submit_bypass,
+)
+from aakash.webeye.actions.responses import ActionAbort, ActionSuccess
+from aakash.webeye.utils.dom import AakashElement
+from tests.unit.helpers import make_organization, make_step, make_task
+
+
+def _el(*, element_id: str, tag_name: str, attributes: dict | None = None) -> AakashElement:
+    static = {"id": element_id, "tagName": tag_name, "attributes": attributes or {}}
+    return AakashElement(MagicMock(), MagicMock(), static)
+
+
+@pytest.fixture(autouse=True)
+def _oss_neutral_submit_recognizer(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The stub app's AGENT_FUNCTION auto-mocks unset methods as truthy AsyncMocks, which would make
+    # the recognizer seam bypass everything. Pin the OSS-neutral default (recognizes nothing) here;
+    # tests needing recognition override this method afterwards.
+    monkeypatch.setattr(
+        handler_module.app.AGENT_FUNCTION, "is_recognized_submit_control", AsyncMock(return_value=False)
+    )
+
+
+class TestAakashElementIsExplicitSubmit:
+    @pytest.mark.asyncio
+    async def test_button_type_submit_is_explicit(self) -> None:
+        el = _el(element_id="E1", tag_name="button", attributes={"type": "submit"})
+        assert await el.is_explicit_submit() is True
+
+    @pytest.mark.asyncio
+    async def test_input_type_submit_is_explicit(self) -> None:
+        el = _el(element_id="E1", tag_name="input", attributes={"type": "submit"})
+        assert await el.is_explicit_submit() is True
+
+    @pytest.mark.asyncio
+    async def test_button_type_submit_case_insensitive(self) -> None:
+        el = _el(element_id="E1", tag_name="BUTTON", attributes={"type": "Submit"})
+        assert await el.is_explicit_submit() is True
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("padded", [" submit ", "submit ", " submit", "\tsubmit", "submit\n"])
+    async def test_whitespace_padded_type_is_not_explicit(self, padded: str) -> None:
+        # Strict raw-attribute allowlist: exact match with no whitespace trimming,
+        # so a padded token never qualifies regardless of HTML default semantics.
+        assert await _el(element_id="E1", tag_name="input", attributes={"type": padded}).is_explicit_submit() is False
+        assert await _el(element_id="E1", tag_name="button", attributes={"type": padded}).is_explicit_submit() is False
+
+    @pytest.mark.asyncio
+    async def test_empty_type_is_not_explicit(self) -> None:
+        assert await _el(element_id="E1", tag_name="button", attributes={"type": ""}).is_explicit_submit() is False
+        assert await _el(element_id="E1", tag_name="input", attributes={"type": ""}).is_explicit_submit() is False
+
+    @pytest.mark.asyncio
+    async def test_button_without_type_is_not_explicit(self) -> None:
+        # The missing-type HTML button default must NOT be inferred.
+        assert await _el(element_id="E1", tag_name="button").is_explicit_submit() is False
+
+    @pytest.mark.asyncio
+    async def test_button_type_button_is_not_explicit(self) -> None:
+        el = _el(element_id="E1", tag_name="button", attributes={"type": "button"})
+        assert await el.is_explicit_submit() is False
+
+    @pytest.mark.asyncio
+    async def test_input_type_checkbox_is_not_explicit(self) -> None:
+        el = _el(element_id="E1", tag_name="input", attributes={"type": "checkbox"})
+        assert await el.is_explicit_submit() is False
+
+    @pytest.mark.asyncio
+    async def test_input_type_text_is_not_explicit(self) -> None:
+        el = _el(element_id="E1", tag_name="input", attributes={"type": "text"})
+        assert await el.is_explicit_submit() is False
+
+    @pytest.mark.asyncio
+    async def test_div_type_submit_is_not_explicit(self) -> None:
+        # role=button / tag alone must not qualify.
+        el = _el(element_id="E1", tag_name="div", attributes={"type": "submit"})
+        assert await el.is_explicit_submit() is False
+
+    @pytest.mark.asyncio
+    async def test_anchor_link_is_not_explicit(self) -> None:
+        assert await _el(element_id="E1", tag_name="a").is_explicit_submit() is False
+
+    @pytest.mark.asyncio
+    async def test_custom_combobox_is_not_explicit(self) -> None:
+        assert await _el(element_id="E1", tag_name="select").is_explicit_submit() is False
+
+    @pytest.mark.asyncio
+    async def test_non_string_type_is_not_explicit(self) -> None:
+        el = _el(element_id="E1", tag_name="button", attributes={"type": 42})
+        assert await el.is_explicit_submit() is False
+
+    @pytest.mark.asyncio
+    async def test_attr_read_error_is_not_explicit(self) -> None:
+        el = _el(element_id="E1", tag_name="button", attributes={"type": "submit"})
+        el.get_attr = AsyncMock(side_effect=RuntimeError("boom"))  # type: ignore[method-assign]
+        assert await el.is_explicit_submit() is False
+
+
+class TestSequentialClickSubmitBypass:
+    def _kwargs(self, anchor_element: AakashElement) -> dict:
+        return {
+            "action": MagicMock(),
+            "action_history": [],
+            "anchor_element": anchor_element,
+            "dom": MagicMock(),
+            "page": MagicMock(),
+            "aakash_frame": MagicMock(),
+            "scraped_page": MagicMock(),
+            "incremental_scraped": MagicMock(),
+            "task": MagicMock(),
+            "step": MagicMock(),
+        }
+
+    @pytest.mark.asyncio
+    async def test_button_submit_bypasses_sequential_handler(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        inner = AsyncMock(return_value=MagicMock(name="sequential_result"))
+        monkeypatch.setattr("aakash.webeye.actions.handler.handle_sequential_click_for_dropdown", inner)
+        el = _el(element_id="E1", tag_name="button", attributes={"type": "submit"})
+
+        result = await handle_sequential_click_with_submit_bypass(**self._kwargs(el))
+
+        assert result is None
+        inner.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_input_submit_bypasses_sequential_handler(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        inner = AsyncMock(return_value=MagicMock(name="sequential_result"))
+        monkeypatch.setattr("aakash.webeye.actions.handler.handle_sequential_click_for_dropdown", inner)
+        el = _el(element_id="E1", tag_name="input", attributes={"type": "submit"})
+
+        result = await handle_sequential_click_with_submit_bypass(**self._kwargs(el))
+
+        assert result is None
+        inner.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_button_without_type_invokes_sequential_handler(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        sentinel = MagicMock(name="sequential_result")
+        inner = AsyncMock(return_value=sentinel)
+        monkeypatch.setattr("aakash.webeye.actions.handler.handle_sequential_click_for_dropdown", inner)
+        el = _el(element_id="E1", tag_name="button")
+
+        result = await handle_sequential_click_with_submit_bypass(**self._kwargs(el))
+
+        assert result is sentinel
+        inner.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_custom_dropdown_invokes_sequential_handler(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        sentinel = MagicMock(name="sequential_result")
+        inner = AsyncMock(return_value=sentinel)
+        monkeypatch.setattr("aakash.webeye.actions.handler.handle_sequential_click_for_dropdown", inner)
+        el = _el(element_id="E1", tag_name="div", attributes={"role": "button"})
+
+        result = await handle_sequential_click_with_submit_bypass(**self._kwargs(el))
+
+        assert result is sentinel
+        inner.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_attr_read_error_invokes_sequential_handler(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        sentinel = MagicMock(name="sequential_result")
+        inner = AsyncMock(return_value=sentinel)
+        monkeypatch.setattr("aakash.webeye.actions.handler.handle_sequential_click_for_dropdown", inner)
+        el = _el(element_id="E1", tag_name="button", attributes={"type": "submit"})
+        el.get_attr = AsyncMock(side_effect=RuntimeError("boom"))  # type: ignore[method-assign]
+
+        result = await handle_sequential_click_with_submit_bypass(**self._kwargs(el))
+
+        assert result is sentinel
+        inner.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_oss_base_recognizes_no_submit_control_and_rescrapes(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # OSS neutrality: bind the REAL base AgentFunction — it recognizes no submit control, so a
+        # click runs the normal rescrape. The hook-specific recognizer is a deployment-layer contract
+        # tested elsewhere; no submit fingerprint lives in aakash/ or tests/unit.
+        sentinel = MagicMock(name="sequential_result")
+        inner = AsyncMock(return_value=sentinel)
+        monkeypatch.setattr("aakash.webeye.actions.handler.handle_sequential_click_for_dropdown", inner)
+        monkeypatch.setattr(
+            handler_module.app.AGENT_FUNCTION,
+            "is_recognized_submit_control",
+            AgentFunction().is_recognized_submit_control,
+        )
+        el = _el(element_id="E1", tag_name="button", attributes={"type": "button"})
+
+        result = await handle_sequential_click_with_submit_bypass(**self._kwargs(el))
+
+        assert result is sentinel
+        inner.assert_called_once()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("padded", [" submit ", "submit ", " submit"])
+    async def test_whitespace_padded_type_invokes_sequential_handler(
+        self, monkeypatch: pytest.MonkeyPatch, padded: str
+    ) -> None:
+        sentinel = MagicMock(name="sequential_result")
+        inner = AsyncMock(return_value=sentinel)
+        monkeypatch.setattr("aakash.webeye.actions.handler.handle_sequential_click_for_dropdown", inner)
+        el = _el(element_id="E1", tag_name="input", attributes={"type": padded})
+
+        result = await handle_sequential_click_with_submit_bypass(**self._kwargs(el))
+
+        assert result is sentinel
+        inner.assert_called_once()
+
+
+class _FakePage:
+    """Minimal Playwright-page stand-in that records event listeners and can emit
+    to them, so a synthesized download during the click window is observable and
+    listener-leak assertions are exact."""
+
+    def __init__(self, url: str = "https://example.com/form") -> None:
+        self.url = url
+        self._listeners: dict[str, list[Callable]] = defaultdict(list)
+
+    def on(self, event: str, callback: Callable) -> None:
+        self._listeners[event].append(callback)
+
+    def off(self, event: str, callback: Callable) -> None:
+        if callback in self._listeners[event]:
+            self._listeners[event].remove(callback)
+
+    remove_listener = off
+
+    async def evaluate(self, *args: object, **kwargs: object) -> bool:
+        return False
+
+    def emit(self, event: str, arg: object) -> None:
+        for callback in list(self._listeners[event]):
+            callback(arg)
+
+    def listener_count(self, event: str) -> int:
+        return len(self._listeners[event])
+
+
+@pytest.fixture
+def false_click_eligible() -> object:
+    token = handler_module._false_click_download_eligible.set(True)
+    yield
+    handler_module._false_click_download_eligible.reset(token)
+
+
+class TestFileDownloadFalseClickBypass:
+    """A file-download block observing a same-action download should skip the expensive
+    post-click dropdown/custom-select rescrape, gated by the ``file_download_false_click_eligible``
+    authority. It must not fabricate download registration and must leak no listeners."""
+
+    def _clickable_element(self) -> AakashElement:
+        static = {"id": "E1", "tagName": "button", "attributes": {}}
+        el = AakashElement(MagicMock(), MagicMock(), static)
+        el.is_disabled = AsyncMock(return_value=False)  # type: ignore[method-assign]
+        el.scroll_into_view = AsyncMock()  # type: ignore[method-assign]
+        el.get_frame = MagicMock(return_value=MagicMock())  # type: ignore[method-assign]
+        el.get_element_handler = AsyncMock(return_value=MagicMock())  # type: ignore[method-assign]
+        return el
+
+    def _wire(self, monkeypatch: pytest.MonkeyPatch, element: AakashElement) -> tuple[AsyncMock, AsyncMock, MagicMock]:
+        dom_mock = MagicMock()
+        dom_mock.get_aakash_element_by_id = AsyncMock(return_value=element)
+        monkeypatch.setattr(handler_module, "DomUtil", MagicMock(return_value=dom_mock))
+        monkeypatch.setattr(handler_module, "get_or_create_wait_config", AsyncMock(return_value=MagicMock()))
+        monkeypatch.setattr(handler_module, "get_wait_time", MagicMock(return_value=0))
+        monkeypatch.setattr(handler_module.AakashFrame, "create_instance", AsyncMock(return_value=MagicMock()))
+
+        incremental = MagicMock()
+        incremental.start_listen_dom_increment = AsyncMock()
+        incremental.stop_listen_dom_increment = AsyncMock()
+        monkeypatch.setattr(handler_module, "IncrementalScrapePage", MagicMock(return_value=incremental))
+
+        chain_click_mock = AsyncMock(return_value=[ActionSuccess()])
+        monkeypatch.setattr(handler_module, "chain_click", chain_click_mock)
+        sequential_mock = AsyncMock(return_value=None)
+        monkeypatch.setattr(handler_module, "handle_sequential_click_for_dropdown", sequential_mock)
+        return chain_click_mock, sequential_mock, incremental
+
+    async def _run(self, page: _FakePage) -> list:
+        return await handle_click_action(ClickAction(element_id="E1"), page, MagicMock(), MagicMock(), MagicMock())
+
+    @pytest.mark.asyncio
+    async def test_no_download_runs_sequential(
+        self, monkeypatch: pytest.MonkeyPatch, false_click_eligible: object
+    ) -> None:
+        page = _FakePage()
+        chain_click_mock, sequential_mock, _ = self._wire(monkeypatch, self._clickable_element())
+
+        results = await self._run(page)
+
+        chain_click_mock.assert_awaited_once()
+        sequential_mock.assert_awaited_once()
+        assert isinstance(results[-1], ActionSuccess)
+        assert page.listener_count("download") == 0
+        assert page.listener_count("popup") == 0
+
+    @pytest.mark.asyncio
+    async def test_not_eligible_ignores_download(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # No ``false_click_eligible`` fixture: an ordinary (non-file-download) click that happens
+        # to emit a download must still run the standard sequential path — the bypass is gated.
+        page = _FakePage()
+        chain_click_mock, sequential_mock, _ = self._wire(monkeypatch, self._clickable_element())
+
+        async def emit_download(*args: object, **kwargs: object) -> list:
+            page.emit("download", MagicMock(name="download"))
+            return [ActionSuccess()]
+
+        chain_click_mock.side_effect = emit_download
+
+        await self._run(page)
+
+        sequential_mock.assert_awaited_once()
+        assert page.listener_count("download") == 0
+        assert page.listener_count("popup") == 0
+
+
+class TestHandleActionPublicPathFalseClickBypass:
+    """Drive the real public ``ActionHandler.handle_action`` entry point with the popup-grace
+    setting at its production default of 0. The fixture-based tests above preset the ContextVar
+    directly, so they cannot catch a wiring regression where ``handle_action`` only arms the
+    bypass probe under grace > 0 — the activation defect the reviewer flagged. Here the probe
+    must be armed purely from ``file_download_false_click_eligible``, independent of grace."""
+
+    def _clickable_element(self) -> AakashElement:
+        static = {"id": "E1", "tagName": "button", "attributes": {}}
+        el = AakashElement(MagicMock(), MagicMock(), static)
+        el.is_disabled = AsyncMock(return_value=False)  # type: ignore[method-assign]
+        el.scroll_into_view = AsyncMock()  # type: ignore[method-assign]
+        el.get_frame = MagicMock(return_value=MagicMock())  # type: ignore[method-assign]
+        el.get_element_handler = AsyncMock(return_value=MagicMock())  # type: ignore[method-assign]
+        return el
+
+    def _wire_click_internals(
+        self, monkeypatch: pytest.MonkeyPatch, element: AakashElement
+    ) -> tuple[AsyncMock, AsyncMock, MagicMock]:
+        dom_mock = MagicMock()
+        dom_mock.get_aakash_element_by_id = AsyncMock(return_value=element)
+        monkeypatch.setattr(handler_module, "DomUtil", MagicMock(return_value=dom_mock))
+        monkeypatch.setattr(handler_module, "get_or_create_wait_config", AsyncMock(return_value=MagicMock()))
+        monkeypatch.setattr(handler_module, "get_wait_time", MagicMock(return_value=0))
+        monkeypatch.setattr(handler_module.AakashFrame, "create_instance", AsyncMock(return_value=MagicMock()))
+
+        incremental = MagicMock()
+        incremental.start_listen_dom_increment = AsyncMock()
+        incremental.stop_listen_dom_increment = AsyncMock()
+        monkeypatch.setattr(handler_module, "IncrementalScrapePage", MagicMock(return_value=incremental))
+
+        chain_click_mock = AsyncMock(return_value=[ActionSuccess()])
+        monkeypatch.setattr(handler_module, "chain_click", chain_click_mock)
+        sequential_mock = AsyncMock(return_value=None)
+        monkeypatch.setattr(handler_module, "handle_sequential_click_for_dropdown", sequential_mock)
+        return chain_click_mock, sequential_mock, incremental
+
+    def _wire_action_wrapper(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # Importing ``cloud`` (e.g. via a tests/cloud file collected earlier in the shard)
+        # registers CLICK setup/teardown hooks on these class-level dicts, which would
+        # short-circuit ``_handle_action`` before the real click handler. Isolate the
+        # public-path tests from that global registration, matching the idiom in
+        # test_action_execution_timeout.py / test_input_text_tel_card_routing.py.
+        monkeypatch.setattr(ActionHandler, "_setup_action_types", {})
+        monkeypatch.setattr(ActionHandler, "_teardown_action_types", {})
+        app_mock = MagicMock()
+        app_mock.BROWSER_MANAGER.get_for_task.return_value = MagicMock()
+        app_mock.AGENT_FUNCTION.wait_for_challenge_solver = AsyncMock()
+        app_mock.AGENT_FUNCTION.is_recognized_submit_control = AsyncMock(return_value=False)
+        app_mock.DATABASE.workflow_params.create_action = AsyncMock(return_value=SimpleNamespace(action_id="a-1"))
+        monkeypatch.setattr(handler_module, "app", app_mock)
+        monkeypatch.setattr(handler_module, "preflight_action", MagicMock(return_value=None))
+        # Pin the production default explicitly so the test proves the bypass no longer depends on grace.
+        monkeypatch.setattr(handler_module.settings, "FILE_DOWNLOAD_FALSE_CLICK_POPUP_GRACE_SECONDS", 0)
+
+    def _context(self) -> tuple:
+        now = datetime.now(UTC)
+        organization = make_organization(now)
+        task = make_task(now, organization)
+        step = make_step(now, task, step_id="step-1", status=StepStatus.created, order=0, output=None)
+        return task, step
+
+    def _scraped_page(self) -> MagicMock:
+        scraped_page = MagicMock()
+        scraped_page.id_to_element_dict = {"E1": {"id": "E1"}}
+        return scraped_page
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("actions_result", "expected_status"),
+        [
+            ([ActionAbort(desired_state_reached=True)], ActionStatus.completed),
+            ([ActionAbort()], ActionStatus.skipped),
+            ([ActionSuccess()], ActionStatus.completed),
+        ],
+    )
+    async def test_handle_action_persists_terminal_status(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        actions_result: list,
+        expected_status: ActionStatus,
+    ) -> None:
+        task, step = self._context()
+        action = ClickAction(element_id="E1", download=False)
+        self._wire_action_wrapper(monkeypatch)
+        click_handler = AsyncMock(return_value=actions_result)
+        monkeypatch.setitem(ActionHandler._handled_action_types, ActionType.CLICK, click_handler)
+
+        await ActionHandler.handle_action(self._scraped_page(), task, step, _FakePage(), action)
+
+        assert action.status is expected_status
+
+    @pytest.mark.asyncio
+    async def test_grace_zero_not_eligible_runs_sequential(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # Control: without the file-download false-click authority, an ordinary click that happens to
+        # emit a download must still run the standard sequential path, and the probe stays disarmed.
+        task, step = self._context()
+        action = ClickAction(element_id="E1", download=False)
+        chain_click_mock, sequential_mock, _ = self._wire_click_internals(monkeypatch, self._clickable_element())
+        self._wire_action_wrapper(monkeypatch)
+        page = _FakePage()
+
+        async def emit_download(*args: object, **kwargs: object) -> list:
+            page.emit("download", MagicMock(name="download"))
+            return [ActionSuccess()]
+
+        chain_click_mock.side_effect = emit_download
+
+        await ActionHandler.handle_action(
+            self._scraped_page(), task, step, page, action, file_download_false_click_eligible=False
+        )
+
+        sequential_mock.assert_awaited_once()
+        assert page.listener_count("download") == 0
+        assert page.listener_count("popup") == 0
+        assert handler_module._false_click_download_eligible.get() is False

@@ -1,0 +1,90 @@
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+from aakash.forge import app
+from aakash.forge.sdk.core.hashing import generate_url_hash
+from aakash.schemas.runs import RunStatus, RunType
+from aakash.services.task_v2_service import DEFAULT_WORKFLOW_TITLE, initialize_task_v2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("identifier", "expected"),
+    [(None, None), ("", None), (" \t ", None), ("  destination@example.test  ", "  destination@example.test  ")],
+)
+async def test_initialize_task_v2_normalizes_blank_totp_before_persistence(
+    monkeypatch: pytest.MonkeyPatch, identifier: str | None, expected: str | None
+) -> None:
+    create_task = AsyncMock(side_effect=RuntimeError("task write reached"))
+    monkeypatch.setattr(app.DATABASE.observer, "create_task_v2", create_task)
+
+    with pytest.raises(RuntimeError, match="task write reached"):
+        await initialize_task_v2(
+            organization=SimpleNamespace(organization_id="org_123"),
+            user_prompt="Open the page",
+            totp_identifier=identifier,
+        )
+
+    assert create_task.await_args.kwargs["totp_identifier"] == expected
+
+
+@pytest.mark.asyncio
+async def test_initialize_task_v2_populates_task_run_url_when_user_url_is_known(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("aakash.services.task_v2_service.validate_fetch_url", lambda url: url)
+    organization = SimpleNamespace(organization_id="org_123")
+    user_url = "https://example.com"
+
+    app.DATABASE.observer.create_task_v2.return_value = SimpleNamespace(
+        observer_cruise_id="tsk_123",
+        workflow_run_id=None,
+        url=user_url,
+    )
+    app.WORKFLOW_SERVICE.create_empty_workflow.return_value = SimpleNamespace(
+        workflow_id="wf_123",
+        workflow_permanent_id="wpid_123",
+        title=DEFAULT_WORKFLOW_TITLE,
+    )
+    app.WORKFLOW_SERVICE.setup_workflow_run.return_value = SimpleNamespace(workflow_run_id="wr_123")
+    app.DATABASE.observer.update_task_v2.return_value = SimpleNamespace(
+        observer_cruise_id="tsk_123",
+        workflow_run_id="wr_123",
+        workflow_id="wf_123",
+        workflow_permanent_id="wpid_123",
+        url=user_url,
+    )
+    app.DATABASE.tasks.create_task_run.return_value = SimpleNamespace(run_id="tsk_123")
+
+    await initialize_task_v2(
+        organization=organization,
+        user_prompt="Open the page",
+        user_url=user_url,
+        create_task_run=True,
+        extra_http_headers={"X-Request": "synthetic-run-value"},
+        cdp_connect_headers={"X-Request-CDP": "synthetic-cdp-value"},
+    )
+
+    app.DATABASE.tasks.create_task_run.assert_awaited_once_with(
+        task_run_type=RunType.task_v2,
+        organization_id="org_123",
+        run_id="tsk_123",
+        title=DEFAULT_WORKFLOW_TITLE,
+        url=user_url,
+        url_hash=generate_url_hash(user_url),
+        status=RunStatus.queued,
+    )
+
+    workflow_settings = app.WORKFLOW_SERVICE.create_empty_workflow.await_args.kwargs
+    assert workflow_settings["extra_http_headers"] == {"X-Request": "synthetic-run-value"}
+    assert workflow_settings["cdp_connect_headers"] == {"X-Request-CDP": "synthetic-cdp-value"}
+    run_request = app.WORKFLOW_SERVICE.setup_workflow_run.await_args.kwargs["workflow_request"]
+    assert run_request.extra_http_headers == {"X-Request": "synthetic-run-value"}
+    assert run_request.cdp_connect_headers == {"X-Request-CDP": "synthetic-cdp-value"}
+
+
+# An hour of margin keeps the derived age at 10 whole days however long the suite takes to reach the test.
+_CREATED_TEN_DAYS_AGO = datetime.now(timezone.utc) - timedelta(days=10, hours=1)

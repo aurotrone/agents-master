@@ -1,0 +1,93 @@
+"""Tests for MCP web storage tools (sessionStorage + localStorage clear)."""
+
+from __future__ import annotations
+
+from unittest.mock import AsyncMock
+
+import pytest
+
+from aakash.cli.core.result import BrowserContext
+from aakash.cli.mcp_tools import storage as mcp_storage
+from tests.unit._mcp_browser_fakes import make_mock_page as _make_mock_page
+from tests.unit._mcp_browser_fakes import patch_get_page
+
+# ═══════════════════════════════════════════════════
+# aakash_get_session_storage
+# ═══════════════════════════════════════════════════
+
+
+@pytest.mark.asyncio
+async def test_get_session_storage_no_browser(monkeypatch: pytest.MonkeyPatch) -> None:
+    from aakash.cli.mcp_tools._session import BrowserNotAvailableError
+
+    monkeypatch.setattr(mcp_storage, "get_page", AsyncMock(side_effect=BrowserNotAvailableError()))
+    result = await mcp_storage.aakash_get_session_storage()
+    assert result["ok"] is False
+
+
+@pytest.mark.asyncio
+async def test_get_session_storage_evaluate_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    page = _make_mock_page()
+    page.evaluate = AsyncMock(side_effect=RuntimeError("page crashed"))
+    ctx = BrowserContext(mode="local")
+    patch_get_page(monkeypatch, mcp_storage, page, ctx)
+
+    result = await mcp_storage.aakash_get_session_storage()
+
+    assert result["ok"] is False
+    assert "page crashed" in result["error"]["message"]
+
+
+# ═══════════════════════════════════════════════════
+# aakash_set_session_storage
+# ═══════════════════════════════════════════════════
+
+
+@pytest.mark.asyncio
+async def test_set_session_storage_no_browser(monkeypatch: pytest.MonkeyPatch) -> None:
+    from aakash.cli.mcp_tools._session import BrowserNotAvailableError
+
+    monkeypatch.setattr(mcp_storage, "get_page", AsyncMock(side_effect=BrowserNotAvailableError()))
+    result = await mcp_storage.aakash_set_session_storage(key="k", value="v")
+    assert result["ok"] is False
+
+
+# ═══════════════════════════════════════════════════
+# aakash_clear_session_storage
+# ═══════════════════════════════════════════════════
+
+
+@pytest.mark.asyncio
+async def test_clear_session_storage_no_browser(monkeypatch: pytest.MonkeyPatch) -> None:
+    from aakash.cli.mcp_tools._session import BrowserNotAvailableError
+
+    monkeypatch.setattr(mcp_storage, "get_page", AsyncMock(side_effect=BrowserNotAvailableError()))
+    result = await mcp_storage.aakash_clear_session_storage()
+    assert result["ok"] is False
+
+
+# ═══════════════════════════════════════════════════
+# aakash_clear_local_storage
+# ═══════════════════════════════════════════════════
+
+
+@pytest.mark.asyncio
+async def test_clear_local_storage_no_browser(monkeypatch: pytest.MonkeyPatch) -> None:
+    from aakash.cli.mcp_tools._session import BrowserNotAvailableError
+
+    monkeypatch.setattr(mcp_storage, "get_page", AsyncMock(side_effect=BrowserNotAvailableError()))
+    result = await mcp_storage.aakash_clear_local_storage()
+    assert result["ok"] is False
+
+
+@pytest.mark.asyncio
+async def test_clear_local_storage_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    page = _make_mock_page()
+    page.evaluate = AsyncMock(side_effect=RuntimeError("security error"))
+    ctx = BrowserContext(mode="local")
+    patch_get_page(monkeypatch, mcp_storage, page, ctx)
+
+    result = await mcp_storage.aakash_clear_local_storage()
+
+    assert result["ok"] is False
+    assert "security error" in result["error"]["message"]

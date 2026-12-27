@@ -1,0 +1,242 @@
+"""Structured, low-cardinality screenshot telemetry: primitive/stage/outcome must be truthful.
+
+These tests fix the observability contract; they must not constrain capture selection or retry, which
+``test_screenshot_cdp_fallback.py`` owns.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import contextlib
+from io import BytesIO
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from PIL import Image
+from playwright.async_api import Error as PlaywrightError
+from playwright.async_api import Page
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+
+from aakash.forge.sdk.settings_manager import SettingsManager
+from aakash.webeye.browser_engine import BrowserEngineMetadata, BrowserEngineSelection
+from aakash.webeye.utils import page as page_module
+from aakash.webeye.utils.page import (
+    _current_viewpoint_screenshot_helper,
+)
+from tests.unit.scoped_asyncio import ScopedAsyncio
+
+# Long enough that no runner pause expires it, and distinct from the other stages' test budgets.
+_TEST_DETACH_TIMEOUT_SECONDS = 45
+
+
+def _page(image_format: str = "PNG") -> MagicMock:
+    page = MagicMock(spec=Page)
+    page.is_closed.return_value = False
+    page.url = "https://example.test/screenshot"
+    page.viewport_size = {"width": 80, "height": 60}
+    page.context.browser.browser_type.name = "chromium"
+    page.wait_for_load_state = AsyncMock()
+    page.screenshot = AsyncMock(side_effect=PlaywrightTimeoutError("waiting for fonts to load"))
+    buffer = BytesIO()
+    with Image.new("RGB", (80, 60), (20, 70, 180)) as image:
+        image.save(buffer, format=image_format)
+    session = AsyncMock()
+
+    async def send(method: str, params: dict) -> dict:
+        if method == "Runtime.evaluate":
+            return {"result": {"value": {"deviceScaleFactor": 1, "viewportScale": 1}}}
+        return {"data": base64.b64encode(buffer.getvalue()).decode()}
+
+    session.send.side_effect = send
+    page.context.new_cdp_session = AsyncMock(return_value=session)
+    return page
+
+
+@pytest.fixture(autouse=True)
+def _settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(SettingsManager.get_settings(), "BROWSER_CURSOR_VISUALIZATION", False)
+    for name in ("SESSION", "CAPTURE", "DETACH"):
+        monkeypatch.setattr(page_module, f"CDP_RESCUE_{name}_TIMEOUT_SECONDS", 0.05)
+
+
+def _log_events(log: MagicMock) -> list[dict[str, Any]]:
+    events: list[dict[str, Any]] = []
+    for level in ("debug", "info", "warning", "error"):
+        for call in getattr(log, level).call_args_list:
+            events.append(call.kwargs)
+    return events
+
+
+def _observations(log: MagicMock) -> list[dict[str, Any]]:
+    return [kwargs for kwargs in _log_events(log) if "screenshot.outcome" in kwargs]
+
+
+# --- pure builder ---------------------------------------------------------------------------------
+
+
+# --- CDP rescue stage matrix ----------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel_stage", [None, "capture", "detach"])
+@pytest.mark.parametrize("failure", ["timeout", "error"])
+async def test_detach_failure_is_observable_without_changing_capture_or_cancellation(
+    cancel_stage: str | None, failure: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    log = MagicMock()
+    monkeypatch.setattr(page_module, "LOG", log)
+    # Budgets long enough that no runner pause expires them; the test expires the detach budget itself.
+    # Detach gets its own value so a detach bounded by another stage's constant is caught.
+    for name in ("SESSION", "CAPTURE"):
+        monkeypatch.setattr(page_module, f"CDP_RESCUE_{name}_TIMEOUT_SECONDS", 30)
+    monkeypatch.setattr(page_module, "CDP_RESCUE_DETACH_TIMEOUT_SECONDS", _TEST_DETACH_TIMEOUT_SECONDS)
+    wait_budgets: list[tuple[float | None, asyncio.Timeout]] = []
+
+    async def wait_for(awaitable: Any, timeout: float | None) -> Any:
+        async with asyncio.timeout(timeout) as budget:
+            wait_budgets.append((timeout, budget))
+            return await awaitable
+
+    monkeypatch.setattr(page_module, "asyncio", ScopedAsyncio(wait_for=wait_for))
+    page = _page()
+    session = page.context.new_cdp_session.return_value
+    capture_entered = asyncio.Event()
+    detach_entered = asyncio.Event()
+    release_detach = asyncio.Event()
+    detach_finished = asyncio.Event()
+
+    async def capture(*args: object, **kwargs: object) -> None:
+        capture_entered.set()
+        await asyncio.Event().wait()
+
+    async def detach() -> None:
+        detach_entered.set()
+        try:
+            if failure == "timeout":
+                await asyncio.Event().wait()
+            else:
+                await release_detach.wait()
+                raise PlaywrightError("detach failed")
+        finally:
+            detach_finished.set()
+
+    if cancel_stage == "capture":
+        session.send.side_effect = capture
+    session.detach.side_effect = detach
+    existing_tasks = asyncio.all_tasks()
+    task = asyncio.create_task(_current_viewpoint_screenshot_helper(page))
+    try:
+        if cancel_stage == "capture":
+            await asyncio.wait_for(capture_entered.wait(), timeout=5)
+            task.cancel()
+        await asyncio.wait_for(detach_entered.wait(), timeout=5)
+        if cancel_stage == "detach":
+            task.cancel()
+        release_detach.set()
+        detach_delay, detach_budget = wait_budgets[-1]
+        assert detach_delay == _TEST_DETACH_TIMEOUT_SECONDS
+        if failure == "timeout":
+            detach_budget.reschedule(asyncio.get_running_loop().time())
+        if cancel_stage is not None:
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(task, timeout=5)
+        else:
+            assert (await asyncio.wait_for(task, timeout=5)).startswith(page_module._PNG_SIGNATURE)
+        assert detach_finished.is_set()
+        assert detach_budget.expired() == (failure == "timeout")
+        assert not (asyncio.all_tasks() - existing_tasks)
+        detach_observations = [o for o in _observations(log) if o.get("screenshot.stage") == "detach"]
+        assert len(detach_observations) == 1
+        observation = detach_observations[0]
+        assert observation["screenshot.arm"] == "control"
+        assert observation["screenshot.primitive"] == "cdp_rescue"
+        assert observation["screenshot.outcome"] == failure
+        assert observation["screenshot.timeout_budget_ms"] == _TEST_DETACH_TIMEOUT_SECONDS * 1000
+        assert observation["screenshot.elapsed_ms"] >= 0
+    finally:
+        # Expire any budget still running and bound the drain, so a failed assertion or an unbounded
+        # detach fails fast instead of waiting out (or hanging on) the stalled detach.
+        release_detach.set()
+        for _, budget in wait_budgets:
+            with contextlib.suppress(RuntimeError):  # Only a budget still entered can be expired.
+                budget.reschedule(asyncio.get_running_loop().time())
+        if not task.done():
+            task.cancel()
+        await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), timeout=5)
+
+
+class _NativeError(Exception):
+    pass
+
+
+class _NativeTimeout(_NativeError):
+    pass
+
+
+class _NativeTargetClosed(_NativeError):
+    pass
+
+
+async def _never_start() -> None:
+    raise AssertionError("driver startup is outside this test")
+
+
+def _pinned_engine() -> BrowserEngineSelection:
+    return BrowserEngineSelection(
+        name="pinned",
+        start_driver=_never_start,
+        error_type=_NativeError,
+        timeout_error_type=_NativeTimeout,
+        metadata=BrowserEngineMetadata(name="pinned", version="test"),
+        selection_reason="test",
+        target_closed_error_types=(_NativeTargetClosed,),
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["capture", "detach"])
+@pytest.mark.parametrize(
+    "failure,expected_outcome",
+    [(_NativeTargetClosed("Target was disposed"), "target_closed"), (_NativeTimeout("native deadline"), "timeout")],
+)
+async def test_cdp_rescue_classifies_pinned_engine_failures(
+    stage: str, failure: Exception, expected_outcome: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A pinned engine's native errors are neither builtin nor Playwright-family, so only the run's own
+    # selection can classify them; without it they would be reported as a generic error.
+    log = MagicMock()
+    monkeypatch.setattr(page_module, "LOG", log)
+    page = _page()
+    original_timeout = _NativeTimeout("waiting for fonts to load")
+    page.screenshot.side_effect = original_timeout
+    session = page.context.new_cdp_session.return_value
+    if stage == "capture":
+
+        async def fail(method: str, params: dict) -> dict:
+            if method == "Page.captureScreenshot":
+                raise failure
+            return {"result": {"value": {"deviceScaleFactor": 1, "viewportScale": 1}}}
+
+        session.send.side_effect = fail
+        with pytest.raises(page_module.FailedToTakeScreenshot) as raised:
+            await _current_viewpoint_screenshot_helper(page, engine_selection=_pinned_engine())
+        assert raised.value.__cause__ is original_timeout
+    else:
+        session.detach.side_effect = failure
+        result = await _current_viewpoint_screenshot_helper(page, engine_selection=_pinned_engine())
+        assert result.startswith(page_module._PNG_SIGNATURE)
+    session.detach.assert_awaited_once()
+    cdp_failures = [
+        o
+        for o in _observations(log)
+        if o.get("screenshot.primitive") == "cdp_rescue" and o["screenshot.outcome"] != "success"
+    ]
+    assert [(o["screenshot.stage"], o["screenshot.outcome"]) for o in cdp_failures] == [(stage, expected_outcome)]
+
+
+# --- eligibility ----------------------------------------------------------------------------------
+
+
+# --- terminal outcome -----------------------------------------------------------------------------

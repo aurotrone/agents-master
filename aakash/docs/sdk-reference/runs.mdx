@@ -1,0 +1,824 @@
+---
+title: "Tasks and runs"
+description: "Run a browser task and inspect, cancel or retry any run."
+slug: sdk-reference/runs
+keywords:
+  - "run_task"
+  - "get_run"
+  - "cancel_run"
+  - "runs"
+---
+
+{/* Generated from the Aakash SDK source (signatures and docstrings). Do not edit by hand; change the SDK docstrings. */}
+
+Start a one-off browser task with `run_task`, then use the run methods with the `run_id` it returns. The run methods work for task runs (`tsk_…`) and agent runs (`wr_…`) alike.
+
+Every method here also accepts `request_options` (Python) or a final `requestOptions` argument (TypeScript) to override the timeout, retries or headers for one call; see [request options](/sdk-reference/overview#request-options).
+
+## Run a task
+
+### run_task
+
+Run a task
+
+<CodeGroup>
+```python Python
+await aakash.run_task(
+    prompt: str,
+    engine: RunEngine = RunEngine.aakash_v1,
+    model: dict[str, Any] | None = None,
+    url: str | None = None,
+    webhook_url: str | None = None,
+    totp_identifier: str | None = None,
+    totp_url: str | None = None,
+    title: str | None = None,
+    error_code_mapping: dict[str, str] | None = None,
+    data_extraction_schema: dict[str, Any] | str | None = None,
+    proxy_location: ProxyLocationInput = None,
+    max_steps: int | None = None,
+    wait_for_completion: bool = False,
+    timeout: float = 1800,
+    browser_session_id: str | None = None,
+    user_agent: str | None = None,
+    extra_http_headers: dict[str, str] | None = None,
+    publish_workflow: bool = False,
+    include_action_history_in_verification: bool | None = None,
+    max_screenshot_scrolls: int | None = None,
+    browser_address: str | None = None,
+    *,
+    browser_profile_id: str | None = None,
+    start_fresh_browser: bool = False,
+    file_ids: list[str] | None = None,
+) -> TaskRunResponse
+```
+
+```typescript TypeScript
+aakash.runTask(request: RunTaskOptions): Promise<TaskRunResponse>
+```
+</CodeGroup>
+
+**Parameters**
+
+<ParamField path={"prompt"} type={"str"} required>
+The goal or task description for Aakash to accomplish
+</ParamField>
+
+<ParamField path={"engine"} type={"RunEngine"}>
+The engine that runs the task. Defaults to `aakash_v1` (`"aakash-1.0"`), a legacy engine. `aakash_v3` (`"aakash-3.0"`) is the current engine; the REST API and both SDKs accept it. `aakash_v2` remains for existing 2.0 runs. `openai_cua` and `anthropic_cua` use OpenAI's and Anthropic's computer-use models; `ui_tars` is also accepted.
+
+Default: `RunEngine.aakash_v1`
+</ParamField>
+
+<ParamField path={"model"} type={"dict[str, Any] | None"}>
+Optional model configuration.
+
+Default: `None`
+</ParamField>
+
+<ParamField path={"url"} type={"str | None"}>
+The starting URL for the task. If not provided, Aakash will attempt to determine an appropriate URL
+
+Default: `None`
+</ParamField>
+
+<ParamField path={"webhook_url"} type={"str | None"}>
+After a run is finished, send an update to this URL. Refer to https://www.aakash.com/docs/running-tasks/webhooks-faq for more details.
+
+Default: `None`
+</ParamField>
+
+<ParamField path={"totp_identifier"} type={"str | None"}>
+Identifier for the TOTP/2FA/MFA code when the code is pushed to Aakash. Refer to https://www.aakash.com/docs/credentials/totp#option-3-push-code-to-aakash for more details.
+
+Default: `None`
+</ParamField>
+
+<ParamField path={"totp_url"} type={"str | None"}>
+URL that serves TOTP/2FA/MFA codes for Aakash to use during the workflow run. Refer to https://www.aakash.com/docs/credentials/totp#option-2-get-code-from-your-endpoint for more details.
+
+Default: `None`
+</ParamField>
+
+<ParamField path={"title"} type={"str | None"}>
+The title for the task
+
+Default: `None`
+</ParamField>
+
+<ParamField path={"error_code_mapping"} type={"dict[str, str] | None"}>
+Custom mapping of error codes to error messages if Aakash encounters an error.
+
+Default: `None`
+</ParamField>
+
+<ParamField path={"data_extraction_schema"} type={"dict[str, Any] | str | None"}>
+The schema for data to be extracted from the webpage. If you're looking for consistent data schema being returned by the agent, it's highly recommended to use https://json-schema.org/.
+
+Default: `None`
+</ParamField>
+
+<ParamField path={"proxy_location"} type={"ProxyLocationInput"}>
+Geographic Proxy location to route the browser traffic through. This is only available in Aakash Cloud.
+
+Default: `None`
+</ParamField>
+
+<ParamField path={"max_steps"} type={"int | None"}>
+Step budget for the task. A task that runs on aakash-1.0 fails when it exceeds this number. On aakash-3.0 it is not an exact stop: a positive value under 24 runs as 24, and a run still making progress can be granted steps past the budget. A run that takes more steps can cost more, so set a reasonable value. Contact sales@aakash.com for custom pricing.
+
+Default: `None`
+</ParamField>
+
+<ParamField path={"wait_for_completion"} type={"bool"}>
+Wait for the run to reach a final status before returning.
+
+Default: `False` · TypeScript: `waitForCompletion`
+</ParamField>
+
+<ParamField path={"timeout"} type={"float"}>
+Maximum time to wait for completion, in seconds.
+
+Default: `1800`
+</ParamField>
+
+<ParamField path={"browser_session_id"} type={"str | None"}>
+Run the task or workflow in the specific Aakash browser session. Having a browser session can persist the real-time state of the browser, so that the next run can continue from where the previous run left off.
+
+Default: `None`
+</ParamField>
+
+<ParamField path={"user_agent"} type={"str | None"}>
+User-Agent string the browser sends.
+
+Default: `None` · TypeScript: `x-user-agent`
+</ParamField>
+
+<ParamField path={"extra_http_headers"} type={"dict[str, str] | None"}>
+The extra HTTP headers for the requests in browser.
+
+Default: `None`
+</ParamField>
+
+<ParamField path={"publish_workflow"} type={"bool"}>
+Deprecated. Whether to publish a `aakash-2.0` task as a reusable workflow. For backwards compatibility, this routes the request through the legacy `aakash-2.0` publish path. Prefer creating reusable workflows through the workflow APIs.
+
+Default: `False`
+</ParamField>
+
+<ParamField path={"include_action_history_in_verification"} type={"bool | None"}>
+Whether to include action history when verifying that the task is complete
+
+Default: `None`
+</ParamField>
+
+<ParamField path={"max_screenshot_scrolls"} type={"int | None"}>
+The maximum number of scrolls for the post action screenshot. When it's None or 0, it takes the current viewpoint screenshot.
+
+Default: `None`
+</ParamField>
+
+<ParamField path={"browser_address"} type={"str | None"}>
+The CDP address for the task.
+
+Default: `None`
+</ParamField>
+
+<ParamField path={"browser_profile_id"} type={"str | None"}>
+ID of a browser profile to reuse for this task
+
+Default: `None`
+</ParamField>
+
+<ParamField path={"start_fresh_browser"} type={"bool"}>
+When true, start this run from a fresh, empty browser and ignore any saved browser memory — no memory is read or written. A verified sign-in during the run still updates the credential's saved login.
+
+Default: `False`
+</ParamField>
+
+<ParamField path={"file_ids"} type={"list[str] | None"}>
+Ids of files uploaded through `POST /v1/upload_file` to attach to this run. Aakash deletes an attached file as soon as the run finishes, so there is nothing to clean up afterwards. Reference an attached file by its id anywhere a file URL is accepted (for example in `parameters` or in the prompt) and no presigned URL is ever created for it. A file can be attached to one run at a time, and must not already be deleted.
+
+Default: `None`
+</ParamField>
+
+<ParamField path={"otp_request_id"} type={"string"}>
+Explicit request marker for strict run-bound OTP delivery. When present, only codes carrying the exact same marker are accepted.
+
+TypeScript only
+</ParamField>
+
+<ParamField path={"cdp_connect_headers"} type={"Record<string, string | undefined>"}>
+HTTP headers attached ONLY to the CDP WebSocket handshake when connecting to a remote browser via browser_address. Use this for browser-provider auth (e.g., x-api-key for Aakash Cloud, Browserless, or similar). These headers are NEVER forwarded to target websites.
+
+TypeScript only
+</ParamField>
+
+<ParamField path={"run_with"} type={"string"}>
+Whether to run the task with agent or code. Null means use the default.
+
+TypeScript only
+</ParamField>
+
+**Returns** `TaskRunResponse` · TypeScript `Promise<TaskRunResponse>`
+
+<Accordion title="TaskRunResponse fields">
+
+| Field | Type | Description |
+|---|---|---|
+| `run_id` | `str` | Unique identifier for this run. Run ID starts with `tsk_` for task runs and `wr_` for workflow runs. |
+| `status` | `"created" \| "queued" \| "running" \| "paused" \| "timed_out" \| "failed" \| "terminated" \| "completed" \| "canceled"` | Current status of the run |
+| `output` | `dict[str, Any \| None] \| list[Any \| None] \| str \| None` | Output data from the run, if any. Format/schema depends on the data extracted by the run. |
+| `downloaded_files` | `list[FileInfo] \| None` | List of files downloaded during the run |
+| `recording_url` | `str \| None` | URL to the recording of the run |
+| `recording_archived` | `bool \| None` | True when the recording exists but has been archived to cold storage and is not currently accessible. |
+| `screenshot_urls` | `list[str] \| None` | List of last n screenshot URLs in reverse chronological order - the first one the list is the latest screenshot. |
+| `failure_reason` | `str \| None` | Reason for failure if the run failed or terminated |
+| `created_at` | `datetime` | Timestamp when this run was created |
+| `modified_at` | `datetime` | Timestamp when this run was last modified |
+| `queued_at` | `datetime \| None` | Timestamp when this run was queued |
+| `started_at` | `datetime \| None` | Timestamp when this run started execution |
+| `finished_at` | `datetime \| None` | Timestamp when this run finished |
+| `app_url` | `str \| None` | URL to the application UI where the run can be viewed |
+| `browser_session_id` | `str \| None` | ID of the Aakash persistent browser session used for this run |
+| `browser_profile_id` | `str \| None` | ID of the browser profile used for this run |
+| `max_screenshot_scrolls` | `int \| None` | The maximum number of scrolls for the post action screenshot. When it's None or 0, it takes the current viewpoint screenshot |
+| `script_run` | `ScriptRunResponse \| None` | The script run result |
+| `errors` | `list[dict[str, Any \| None]] \| None` | The errors for the run |
+| `step_count` | `int \| None` | Total number of steps executed in this run |
+| `run_type` | `"task_v1" \| "task_v2" \| "task_v3" \| "openai_cua" \| "anthropic_cua" \| "ui_tars"` | Types of a task run - task_v1, task_v2, openai_cua, anthropic_cua, ui_tars |
+| `run_request` | `TaskRunRequestOutput \| None` | The original request parameters used to start this task run |
+
+</Accordion>
+
+**Example**
+
+<CodeGroup>
+```python Python
+import asyncio
+
+from aakash import Aakash
+
+
+async def main() -> None:
+    aakash = Aakash(api_key="YOUR_API_KEY")
+    result = await aakash.run_task(prompt="Find the top post on Hacker News and return its title")
+    print(result)
+
+
+asyncio.run(main())
+```
+
+```typescript TypeScript
+import { Aakash } from "@aakash/client";
+
+const aakash = new Aakash({ apiKey: "YOUR_API_KEY" });
+const result = await aakash.runTask({
+    prompt: "Find the top post on Hacker News and return its title",
+});
+console.log(result);
+```
+</CodeGroup>
+
+## Inspect and manage runs
+
+### get_run
+
+Get run information (task run, workflow run)
+
+<CodeGroup>
+```python Python
+await aakash.get_run(run_id: str) -> GetRunResponse
+```
+
+```typescript TypeScript
+aakash.getRun(runId: string): Promise<GetRunResponse>
+```
+</CodeGroup>
+
+**Parameters**
+
+<ParamField path={"run_id"} type={"str"} required>
+The id of the task run or the workflow run.
+
+TypeScript: `runId`
+</ParamField>
+
+**Returns** `GetRunResponse` · TypeScript `Promise<GetRunResponse>`
+
+**Example**
+
+<CodeGroup>
+```python Python
+import asyncio
+
+from aakash import Aakash
+
+
+async def main() -> None:
+    aakash = Aakash(api_key="YOUR_API_KEY")
+    result = await aakash.get_run(run_id="tsk_v2_123")
+    print(result)
+
+
+asyncio.run(main())
+```
+
+```typescript TypeScript
+import { Aakash } from "@aakash/client";
+
+const aakash = new Aakash({ apiKey: "YOUR_API_KEY" });
+const result = await aakash.getRun("tsk_v2_123");
+console.log(result);
+```
+</CodeGroup>
+
+---
+
+### get_runs_v2
+
+List runs
+
+<CodeGroup>
+```python Python
+await aakash.get_runs_v2(
+    *,
+    page: int | None = None,
+    page_size: int | None = None,
+    status: RunStatus | Sequence[RunStatus] | None = None,
+    search_key: str | None = None,
+    run_type: RunType | Sequence[RunType] | None = None,
+    workflow_permanent_id: str | Sequence[str] | None = None,
+    tags: str | Sequence[str] | None = None,
+    failure_category: str | None = None,
+    exclude_ember_runs: bool | None = None,
+) -> list[TaskRunListItem]
+```
+
+```typescript TypeScript
+aakash.getRunsV2(request?: GetRunsV2Request): Promise<TaskRunListItem[]>
+```
+</CodeGroup>
+
+**Parameters**
+
+<ParamField path={"page"} type={"int | None"}>
+Default: `None`
+</ParamField>
+
+<ParamField path={"page_size"} type={"int | None"}>
+Default: `None`
+</ParamField>
+
+<ParamField path={"status"} type={"RunStatus | Sequence[RunStatus] | None"}>
+Default: `None`
+</ParamField>
+
+<ParamField path={"search_key"} type={"str | None"}>
+Case-insensitive substring search (min 3 chars for trigram index).
+
+Default: `None`
+</ParamField>
+
+<ParamField path={"run_type"} type={"RunType | Sequence[RunType] | None"}>
+Default: `None`
+</ParamField>
+
+<ParamField path={"workflow_permanent_id"} type={"str | Sequence[str] | None"}>
+Filter to runs of these workflows (agents). Repeat the param to include multiple.
+
+Default: `None`
+</ParamField>
+
+<ParamField path={"tags"} type={"str | Sequence[str] | None"}>
+Filter by run tags. Each term is a label (`production`), a group (`env:*`), or a group:label (`env:prod`). Repeat the param or comma-separate (`?tags=env:prod,env:staging`). AND across distinct terms, OR within a group's labels (`?tags=customer:acme,env:prod,env:staging` -&gt; customer=acme AND env in (prod, staging)). A label term matches the value across any/no group. Matches current tag values only.
+
+Default: `None`
+</ParamField>
+
+<ParamField path={"failure_category"} type={"str | None"}>
+Exact-match filter on a workflow run's top classifier failure category (`failure_category[0].category`). A run whose first entry is an anti-bot diagnostic or a model verdict has no top category and never matches. Only failed, terminated, and timed_out runs are eligible; canceled runs are never returned by this filter. Applies to `run_type=workflow_run` only — combined with a task run_type it matches nothing.
+
+Default: `None`
+</ParamField>
+
+<ParamField path={"exclude_ember_runs"} type={"bool | None"}>
+Leave out the test runs that Ember starts while it builds an agent. They are listed by default.
+
+Default: `None`
+</ParamField>
+
+**Returns** `list[TaskRunListItem]` · TypeScript `Promise<TaskRunListItem[]>`
+
+<Accordion title="TaskRunListItem fields">
+
+| Field | Type | Description |
+|---|---|---|
+| `task_run_id` | `str` |  |
+| `run_id` | `str` |  |
+| `task_run_type` | `str` |  |
+| `status` | `str` |  |
+| `title` | `str \| None` |  |
+| `started_at` | `datetime \| None` |  |
+| `finished_at` | `datetime \| None` |  |
+| `created_at` | `datetime` |  |
+| `workflow_permanent_id` | `str \| None` |  |
+| `workflow_deleted` | `bool \| None` |  |
+| `script_run` | `bool \| None` |  |
+| `trigger_type` | `"manual" \| "mcp" \| "api" \| "scheduled" \| "webhook" \| "event" \| "job_recipe_extract" \| "job_recipe_apply" \| "seo_recipe_submit" \| None` |  |
+| `created_by` | `str \| None` | ID of the user who started the run |
+| `requested_by` | `str \| None` | ID of the user who asked Ember to start the run, when Ember started it |
+| `failure_reason` | `str \| None` | Why the run failed before it started. Null for a run that started |
+
+</Accordion>
+
+**Example**
+
+<CodeGroup>
+```python Python
+import asyncio
+
+from aakash import Aakash
+
+
+async def main() -> None:
+    aakash = Aakash(api_key="YOUR_API_KEY")
+    result = await aakash.get_runs_v2()
+    print(result)
+
+
+asyncio.run(main())
+```
+
+```typescript TypeScript
+import { Aakash } from "@aakash/client";
+
+const aakash = new Aakash({ apiKey: "YOUR_API_KEY" });
+const result = await aakash.getRunsV2();
+console.log(result);
+```
+</CodeGroup>
+
+---
+
+### get_run_timeline
+
+Get timeline for a run (workflow run or task_v2 run)
+
+<CodeGroup>
+```python Python
+await aakash.get_run_timeline(run_id: str) -> list[WorkflowRunTimeline]
+```
+
+```typescript TypeScript
+aakash.getRunTimeline(runId: string): Promise<WorkflowRunTimeline[]>
+```
+</CodeGroup>
+
+**Parameters**
+
+<ParamField path={"run_id"} type={"str"} required>
+The id of the workflow run or task_v2 run.
+
+TypeScript: `runId`
+</ParamField>
+
+**Returns** `list[WorkflowRunTimeline]` · TypeScript `Promise<WorkflowRunTimeline[]>`
+
+<Accordion title="WorkflowRunTimeline fields">
+
+| Field | Type | Description |
+|---|---|---|
+| `type` | `"thought" \| "block"` |  |
+| `attempt` | `int \| None` |  |
+| `block` | `WorkflowRunBlock \| None` |  |
+| `thought` | `Thought \| None` |  |
+| `children` | `list[WorkflowRunTimeline] \| None` |  |
+| `created_at` | `datetime` |  |
+| `modified_at` | `datetime` |  |
+
+</Accordion>
+
+**Example**
+
+<CodeGroup>
+```python Python
+import asyncio
+
+from aakash import Aakash
+
+
+async def main() -> None:
+    aakash = Aakash(api_key="YOUR_API_KEY")
+    result = await aakash.get_run_timeline(run_id="tsk_v2_123")
+    print(result)
+
+
+asyncio.run(main())
+```
+
+```typescript TypeScript
+import { Aakash } from "@aakash/client";
+
+const aakash = new Aakash({ apiKey: "YOUR_API_KEY" });
+const result = await aakash.getRunTimeline("tsk_v2_123");
+console.log(result);
+```
+</CodeGroup>
+
+---
+
+### cancel_run
+
+Cancel a run (task or workflow)
+
+<CodeGroup>
+```python Python
+await aakash.cancel_run(run_id: str) -> Any | None
+```
+
+```typescript TypeScript
+aakash.cancelRun(runId: string): Promise<unknown>
+```
+</CodeGroup>
+
+**Parameters**
+
+<ParamField path={"run_id"} type={"str"} required>
+The id of the task run or the workflow run to cancel.
+
+TypeScript: `runId`
+</ParamField>
+
+**Returns** `Any | None` · TypeScript `Promise<unknown>`
+
+**Example**
+
+<CodeGroup>
+```python Python
+import asyncio
+
+from aakash import Aakash
+
+
+async def main() -> None:
+    aakash = Aakash(api_key="YOUR_API_KEY")
+    result = await aakash.cancel_run(run_id="tsk_v2_123")
+    print(result)
+
+
+asyncio.run(main())
+```
+
+```typescript TypeScript
+import { Aakash } from "@aakash/client";
+
+const aakash = new Aakash({ apiKey: "YOUR_API_KEY" });
+const result = await aakash.cancelRun("tsk_v2_123");
+console.log(result);
+```
+</CodeGroup>
+
+---
+
+### bulk_cancel_runs
+
+Cancel multiple runs (tasks or workflows) in a single request
+
+<CodeGroup>
+```python Python
+await aakash.bulk_cancel_runs(*, run_ids: Sequence[str]) -> BulkCancelRunsResponse
+```
+
+```typescript TypeScript
+aakash.bulkCancelRuns(request: BulkCancelRunsRequest): Promise<BulkCancelRunsResponse>
+```
+</CodeGroup>
+
+**Parameters**
+
+<ParamField path={"run_ids"} type={"Sequence[str]"} required>
+List of run IDs to cancel
+</ParamField>
+
+**Returns** `BulkCancelRunsResponse` · TypeScript `Promise<BulkCancelRunsResponse>`
+
+<Accordion title="BulkCancelRunsResponse fields">
+
+| Field | Type | Description |
+|---|---|---|
+| `cancelled` | `list[str]` | Run IDs that were successfully cancelled |
+| `failed` | `list[str]` | Run IDs that could not be cancelled |
+
+</Accordion>
+
+**Example**
+
+<CodeGroup>
+```python Python
+import asyncio
+
+from aakash import Aakash
+
+
+async def main() -> None:
+    aakash = Aakash(api_key="YOUR_API_KEY")
+    result = await aakash.bulk_cancel_runs(run_ids=["tsk_v2_123", "wr_456"])
+    print(result)
+
+
+asyncio.run(main())
+```
+
+```typescript TypeScript
+import { Aakash } from "@aakash/client";
+
+const aakash = new Aakash({ apiKey: "YOUR_API_KEY" });
+const result = await aakash.bulkCancelRuns({ run_ids: ["tsk_v2_123", "wr_456"] });
+console.log(result);
+```
+</CodeGroup>
+
+---
+
+### retry_run_webhook
+
+Retry sending the webhook for a run
+
+<CodeGroup>
+```python Python
+await aakash.retry_run_webhook(
+    run_id: str,
+    *,
+    request: RetryRunWebhookRequest | None = None,
+) -> RunWebhookReplayResponse
+```
+
+```typescript TypeScript
+aakash.retryRunWebhook(runId: string, request?: RetryRunWebhookRequest): Promise<RunWebhookReplayResponse>
+```
+</CodeGroup>
+
+**Parameters**
+
+<ParamField path={"run_id"} type={"str"} required>
+The id of the task run or the workflow run.
+
+TypeScript: `runId`
+</ParamField>
+
+<ParamField path={"request"} type={"RetryRunWebhookRequest | None"}>
+Default: `None`
+</ParamField>
+
+**Returns** `RunWebhookReplayResponse` · TypeScript `Promise<RunWebhookReplayResponse>`
+
+<Accordion title="RunWebhookReplayResponse fields">
+
+| Field | Type | Description |
+|---|---|---|
+| `run_id` | `str` | Identifier of the run that was replayed |
+| `run_type` | `str` | Run type associated with the payload |
+| `default_webhook_url` | `str \| None` | Webhook URL stored on the original run configuration |
+| `target_webhook_url` | `str \| None` | Webhook URL that the replay attempted to reach |
+| `payload` | `str` | JSON payload that was delivered during the replay attempt |
+| `headers` | `dict[str, str]` | Signed headers that were generated for the replay attempt |
+| `status_code` | `int \| None` | HTTP status code returned by the webhook receiver, if available |
+| `latency_ms` | `int \| None` | Round-trip latency in milliseconds for the replay attempt |
+| `response_body` | `str \| None` | Always null; the receiver's response body is not returned |
+| `error` | `str \| None` | Error message if the replay attempt failed |
+
+</Accordion>
+
+**Example**
+
+<CodeGroup>
+```python Python
+import asyncio
+
+from aakash import Aakash
+
+
+async def main() -> None:
+    aakash = Aakash(api_key="YOUR_API_KEY")
+    result = await aakash.retry_run_webhook(run_id="tsk_v2_123")
+    print(result)
+
+
+asyncio.run(main())
+```
+
+```typescript TypeScript
+import { Aakash } from "@aakash/client";
+
+const aakash = new Aakash({ apiKey: "YOUR_API_KEY" });
+const result = await aakash.retryRunWebhook("tsk_v2_123");
+console.log(result);
+```
+</CodeGroup>
+
+---
+
+### get_webhook_headers
+
+List the origins and custom headers for run webhooks. Each saved value appears as `***`.
+
+<Note>The TypeScript SDK has `getWebhookHeaders` from the first release after 1.0.59.</Note>
+
+<CodeGroup>
+```python Python
+await aakash.get_webhook_headers() -> WebhookHeadersResponse
+```
+</CodeGroup>
+
+**Returns** `WebhookHeadersResponse` — The organization's webhook origins and masked headers.
+
+<Accordion title="WebhookHeadersResponse fields">
+
+| Field | Type | Description |
+|---|---|---|
+| `origins` | `list[str]` | Normalized origins that receive the headers. |
+| `headers` | `dict[str, str]` | Webhook header names with each value masked as ***. |
+
+</Accordion>
+
+**Example**
+
+<CodeGroup>
+```python Python
+import asyncio
+
+from aakash import Aakash
+
+
+async def main() -> None:
+    aakash = Aakash(api_key="YOUR_API_KEY")
+    result = await aakash.get_webhook_headers()
+    print(result)
+
+
+asyncio.run(main())
+```
+</CodeGroup>
+
+---
+
+### update_webhook_headers
+
+Replace the organization's custom run webhook headers and origins. Send all values when adding an origin. The stored configuration can use up to 1,800 bytes. API key access requires a full-access key.
+
+<Note>The TypeScript SDK has `updateWebhookHeaders` from the first release after 1.0.59.</Note>
+
+<CodeGroup>
+```python Python
+await aakash.update_webhook_headers(
+    *,
+    headers: dict[str, str],
+    origins: Sequence[str] | None = ...,
+) -> WebhookHeadersResponse
+```
+</CodeGroup>
+
+**Parameters**
+
+<ParamField path={"headers"} type={"dict[str, str]"} required>
+Up to ten headers. Use `***` to keep a saved value with the same name. Send `{}` to clear all headers.
+</ParamField>
+
+<ParamField path={"origins"} type={"Sequence[str] | None"}>
+One to ten HTTP or HTTPS origins when headers are set.
+
+Sent only when you pass it
+</ParamField>
+
+**Returns** `WebhookHeadersResponse` — The updated origins and masked headers.
+
+<Accordion title="WebhookHeadersResponse fields">
+
+| Field | Type | Description |
+|---|---|---|
+| `origins` | `list[str]` | Normalized origins that receive the headers. |
+| `headers` | `dict[str, str]` | Webhook header names with each value masked as ***. |
+
+</Accordion>
+
+**Example**
+
+<CodeGroup>
+```python Python
+import asyncio
+
+from aakash import Aakash
+
+
+async def main() -> None:
+    aakash = Aakash(api_key="YOUR_API_KEY")
+    result = await aakash.update_webhook_headers(
+        headers={"Authorization": "Bearer <your-gateway-token>"},
+        origins=["https://gateway.example.com"],
+    )
+    print(result)
+
+
+asyncio.run(main())
+```
+</CodeGroup>

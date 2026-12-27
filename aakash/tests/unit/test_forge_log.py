@@ -1,0 +1,272 @@
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+import structlog
+
+from aakash.forge.sdk import forge_log
+from aakash.forge.sdk.core import aakash_context
+from aakash.forge.sdk.core.organization_age_cache import remember_organization_created_at
+from aakash.forge.sdk.core.aakash_context import AakashContext
+from aakash.forge.sdk.forge_log import add_log_context
+from aakash.webeye import real_browser_manager
+from aakash.webeye.browser_runtime_events import (
+    BrowserRuntimeLogContext,
+    browser_runtime_log_context,
+    log_browser_acquisition_failure,
+)
+from aakash.webeye.real_browser_state import RealBrowserState
+from tests.unit.forge_log_capture import capture_runtime_logs
+
+
+@pytest.fixture
+def runtime_logs() -> Iterator[list[dict]]:
+    with capture_runtime_logs() as logs:
+        yield logs
+
+
+@pytest.mark.parametrize("emission_scope", ["owner", "nested", "after_owner"])
+@pytest.mark.parametrize("workflow_owned", [True, False])
+def test_browser_runtime_event_identity_survives_production_context_processor(
+    runtime_logs: list[dict], emission_scope: str, workflow_owned: bool
+) -> None:
+    browser_context = MagicMock()
+    owner = AakashContext(
+        workflow_run_id="workflow-owner" if workflow_owned else None,
+        task_id="task-owner",
+        browser_session_id="session-owner",
+        org_age=3,
+    )
+    unrelated = AakashContext(
+        workflow_run_id="other-workflow", browser_session_id="session-owner", run_id="parent", org_age=400
+    )
+    listener_context, listener = MagicMock(), MagicMock()
+    owner.download_popup_context_listeners["task-owner"] = [(listener_context, listener)]
+    unrelated_listener_context, unrelated_listener = MagicMock(), MagicMock()
+    unrelated.download_popup_context_listeners["other-task"] = [(unrelated_listener_context, unrelated_listener)]
+
+    def emit() -> None:
+        ambient = aakash_context.current()
+        state.record_browser_acquisition("reuse")
+        state.record_browser_acquisition("reuse")
+        state._on_browser_context_closed(browser_context)
+        state._on_browser_context_closed(browser_context)
+        assert aakash_context.current() is ambient
+        assert unrelated.download_popup_context_listeners["other-task"] == [
+            (unrelated_listener_context, unrelated_listener)
+        ]
+        unrelated_listener_context.remove_listener.assert_not_called()
+
+    with aakash_context.scoped(owner):
+        state = RealBrowserState(pw=MagicMock(), browser_context=browser_context)
+        if emission_scope == "owner":
+            emit()
+        elif emission_scope == "nested":
+            with aakash_context.scoped(unrelated):
+                emit()
+        assert owner.download_popup_context_listeners["task-owner"] == [(listener_context, listener)]
+        listener_context.remove_listener.assert_not_called()
+    if emission_scope == "after_owner":
+        owner.workflow_run_id = "mutated-workflow"
+        owner.task_id = "mutated-task"
+        with aakash_context.scoped(unrelated):
+            emit()
+    events = [entry for entry in runtime_logs if entry.get("browser_runtime_event")]
+    assert [entry["browser_runtime_event"] for entry in events] == ["acquire_result", "runtime_ended"]
+    assert owner.log == [{key: value for key, value in entry.items() if key != "log_level"} for entry in events]
+    assert unrelated.log == []
+    for event in events:
+        assert event["workflow_run_id"] == ("workflow-owner" if workflow_owned else None)
+        assert event["task_id"] == "task-owner"
+        assert event["browser_session_id"] == "session-owner"
+        assert event["org_age"] == 3
+        assert not event.get("run_id")
+        assert "other-workflow" not in event["msg"]
+        assert "mutated" not in str(event)
+
+
+@pytest.mark.parametrize("workflow_owned", [True, False])
+@pytest.mark.parametrize("matching_owner", [True, False])
+def test_browser_runtime_acquisition_failure_uses_only_bound_owner_log(
+    runtime_logs: list[dict], workflow_owned: bool, matching_owner: bool
+) -> None:
+    owner = AakashContext(
+        workflow_run_id="workflow-owner" if workflow_owned else None,
+        task_id="task-owner",
+        browser_session_id="session-shared",
+        org_age=3,
+    )
+    unrelated = AakashContext(workflow_run_id="other-workflow", browser_session_id="session-shared", org_age=400)
+    with aakash_context.scoped(owner):
+        bound = BrowserRuntimeLogContext.for_run(
+            workflow_run_id=owner.workflow_run_id,
+            task_id=owner.task_id,
+            browser_session_id=owner.browser_session_id,
+        )
+    with aakash_context.scoped(unrelated), browser_runtime_log_context(bound):
+        context = BrowserRuntimeLogContext.for_run(
+            task_id="task-owner" if matching_owner else "different-task", browser_session_id="session-shared"
+        )
+        with (
+            pytest.raises(ValueError, match="private detail"),
+            log_browser_acquisition_failure(structlog.get_logger(), context, "attach"),
+        ):
+            raise ValueError("private detail")
+        assert aakash_context.current() is unrelated
+    assert len(runtime_logs) == 1
+    event = runtime_logs[0]
+    assert event["outcome"] == "failure"
+    assert event["org_age"] == 3
+    assert event["workflow_run_id"] == ("workflow-owner" if workflow_owned and matching_owner else None)
+    assert event["task_id"] == ("task-owner" if matching_owner else "different-task")
+    assert owner.log == ([{key: value for key, value in event.items() if key != "log_level"}] if matching_owner else [])
+    assert unrelated.log == []
+    assert "private" not in str(event) and "other-workflow" not in str(event)
+
+
+@pytest.mark.asyncio
+async def test_browser_runtime_concurrent_owners_keep_separate_log_buffers(runtime_logs: list[dict]) -> None:
+    owners = [AakashContext(workflow_run_id=f"workflow-{index}") for index in range(2)]
+    unrelated = AakashContext(workflow_run_id="unrelated")
+    entered = 0
+    ready = asyncio.Event()
+
+    async def run(owner: AakashContext) -> None:
+        nonlocal entered
+        with aakash_context.scoped(owner):
+            state = RealBrowserState(pw=MagicMock(), browser_context=MagicMock())
+            bound = BrowserRuntimeLogContext.for_run(workflow_run_id=owner.workflow_run_id)
+            entered += 1
+            if entered == len(owners):
+                ready.set()
+            await ready.wait()
+            with aakash_context.scoped(unrelated), browser_runtime_log_context(bound):
+                state.bind_runtime_event_context(BrowserRuntimeLogContext.for_run(browser_session_id="session-shared"))
+                state.record_browser_acquisition("reuse")
+                await asyncio.sleep(0)
+                state._on_browser_context_closed(state.browser_context)
+
+    await asyncio.gather(*(run(owner) for owner in owners))
+    assert len(runtime_logs) == 4
+    assert unrelated.log == []
+    for owner in owners:
+        assert [entry["browser_runtime_event"] for entry in owner.log] == ["acquire_result", "runtime_ended"]
+        assert {entry["workflow_run_id"] for entry in owner.log} == {owner.workflow_run_id}
+
+
+def test_browser_runtime_adoption_moves_log_destination_to_new_owner(runtime_logs: list[dict]) -> None:
+    previous = AakashContext(workflow_run_id="workflow-previous", browser_session_id="session-shared")
+    owner = AakashContext(workflow_run_id="workflow-owner", browser_session_id="session-shared")
+    with aakash_context.scoped(previous):
+        state = RealBrowserState(pw=MagicMock(), browser_context=MagicMock())
+        state.record_browser_acquisition("attach")
+    with aakash_context.scoped(owner):
+        state.bind_runtime_event_context(
+            BrowserRuntimeLogContext.for_run(workflow_run_id=owner.workflow_run_id, task_id="task-in-workflow")
+        )
+        state.record_browser_acquisition("reuse")
+    with aakash_context.scoped(previous):
+        state._on_browser_context_closed(state.browser_context)
+    assert len(runtime_logs) == 3
+    assert [entry["browser_runtime_event"] for entry in previous.log] == ["acquire_result"]
+    assert [entry["browser_runtime_event"] for entry in owner.log] == ["acquire_result", "runtime_ended"]
+    assert {entry["workflow_run_id"] for entry in owner.log} == {"workflow-owner"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("workflow_owned", [True, False])
+async def test_browser_runtime_task_pbs_boundary_preserves_owner_log(
+    runtime_logs: list[dict], workflow_owned: bool
+) -> None:
+    owner = AakashContext(workflow_run_id="workflow-owner" if workflow_owned else None, task_id="task-owner")
+    task = MagicMock(
+        task_id=owner.task_id, workflow_run_id=owner.workflow_run_id, requested_by=None, organization_id="org-owner"
+    )
+
+    async def acquire(session_id: str, **kwargs: object) -> None:
+        with log_browser_acquisition_failure(
+            structlog.get_logger(),
+            BrowserRuntimeLogContext.for_run(task_id="task-owner", browser_session_id=session_id),
+            "attach",
+        ):
+            raise ValueError("acquisition failed")
+
+    with aakash_context.scoped(owner), patch.object(real_browser_manager, "app") as app:
+        app.AGENT_FUNCTION.enforce_workflow_run_credential_use = AsyncMock()
+        app.PERSISTENT_SESSIONS_MANAGER.begin_session = AsyncMock(return_value="generation-owner")
+        app.PERSISTENT_SESSIONS_MANAGER.get_browser_state = AsyncMock(side_effect=acquire)
+        with pytest.raises(ValueError, match="acquisition failed"):
+            await real_browser_manager.RealBrowserManager().get_or_create_for_task(task, browser_session_id="session")
+    events = [entry for entry in runtime_logs if entry.get("browser_runtime_event")]
+    persisted = [entry for entry in owner.log if entry.get("browser_runtime_event")]
+    assert len(events) == len(persisted) == 1
+    assert persisted[0] == {key: value for key, value in events[0].items() if key != "log_level"}
+    assert persisted[0]["workflow_run_id"] == owner.workflow_run_id
+    assert persisted[0]["task_id"] == owner.task_id
+
+
+def test_lines_that_only_name_an_organization_take_its_age_from_the_process_cache() -> None:
+    # Most worker lines pass organization_id as a kwarg with no loaded org in context, so the age comes
+    # from the creation time cached when the org was loaded; a cache miss adds no field and does no I/O.
+    organization_id = "o_100000000000000001"
+    with patch.object(aakash_context, "current", return_value=None):
+        before_load = add_log_context(None, "info", {"msg": "Activity started", "organization_id": organization_id})
+        remember_organization_created_at(organization_id, datetime.now(UTC) - timedelta(days=3, hours=1))
+        after_load = add_log_context(None, "info", {"msg": "Activity started", "organization_id": organization_id})
+    with patch.object(aakash_context, "current", return_value=AakashContext(organization_id=organization_id)):
+        context_without_age = add_log_context(None, "info", {"msg": "Browser acquired"})
+    with patch.object(
+        aakash_context, "current", return_value=AakashContext(organization_id=organization_id, org_age=40)
+    ):
+        context_with_age = add_log_context(None, "info", {"msg": "Run step started"})
+
+    assert "org_age" not in before_load
+    assert after_load["org_age"] == 3
+    assert context_without_age["org_age"] == 3
+    assert context_with_age["org_age"] == 40
+
+
+def test_outbound_url_redaction(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(forge_log, "_sensitive_url_path_prefixes", set())
+    log_filter = forge_log._OutboundURLLogFilter()
+
+    def render(message: str, *args: object) -> str:
+        record = logging.LogRecord("httpx", logging.INFO, "", 0, message, args, None)
+        assert log_filter.filter(record)
+        return record.getMessage()
+
+    group = "22222222-2222-4222-8222-222222222222"
+    dataset = "11111111-1111-4111-8111-111111111111"
+    assert render(f"GET https://example.invalid/groups/{group}/datasets/{dataset}?q=private 403") == (
+        "GET https://example.invalid/groups/[REDACTED]/datasets/[REDACTED]?[REDACTED] 403"
+    )
+    assert render("GET https://example.invalid/messages/abcdef0123456789?q=private 200") == (
+        "GET https://example.invalid/messages/[REDACTED]?[REDACTED] 200"
+    )
+    assert render("GET https://example.invalid/messages 200") == "GET https://example.invalid/messages 200"
+    assert render("GET https://example.invalid/items/abc123456789012345678901 200") == (
+        "GET https://example.invalid/items/[REDACTED] 200"
+    )
+    forge_log.register_sensitive_url_path_prefix("/proxy/")
+    assert render("GET https://example.invalid/proxy/mail/messages/short-id?q=private 403") == (
+        "GET https://example.invalid/proxy/[REDACTED] 403"
+    )
+    assert render("GET https://example.invalid/proxy/data/groups/short-id/datasets 200") == (
+        "GET https://example.invalid/proxy/[REDACTED] 200"
+    )
+    assert render("%d", "not-an-integer") == "outbound log suppressed (unrenderable)"
+
+
+@pytest.mark.parametrize("logger_name", ["httpx", "httpcore.http11"])
+def test_outbound_url_redaction_at_info(caplog: pytest.LogCaptureFixture, logger_name: str) -> None:
+    logger = logging.getLogger(logger_name)
+    caplog.set_level(logging.INFO, logger=logger_name)
+    logger.info("HTTP Request: GET https://example.invalid/items/abcdef0123456789?q=private 403")
+    assert caplog.records[-1].getMessage() == (
+        "HTTP Request: GET https://example.invalid/items/[REDACTED]?[REDACTED] 403"
+    )

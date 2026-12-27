@@ -1,0 +1,129 @@
+import importlib
+import json
+import types
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from aakash import config
+from aakash.config import Settings
+from aakash.forge import app
+from aakash.forge.forge_app_initializer import start_forge_app
+from aakash.forge.sdk.api.llm import api_handler_factory, config_registry
+from aakash.forge.sdk.settings_manager import SettingsManager
+
+
+@pytest.fixture(scope="module", autouse=True)
+def setup_forge_app():
+    start_forge_app()
+    # Earlier test modules may already have reloaded config_registry.
+    registry_class_at_module_entry = config_registry.LLMConfigRegistry
+    yield
+    assert config_registry.LLMConfigRegistry is registry_class_at_module_entry
+
+
+@pytest.fixture(autouse=True)
+def _isolate_llm_settings():
+    """Restore SettingsManager and registry globals after tests reload config_registry."""
+    previous_settings = SettingsManager.get_settings()
+    previous_registry_class = config_registry.LLMConfigRegistry
+    # Shallow copy is safe: LLMConfig/LLMRouterConfig values are frozen dataclasses.
+    previous_configs = dict(previous_registry_class._configs)
+    previous_module_settings = config_registry.settings
+    yield
+    SettingsManager.set_settings(previous_settings)
+    config_registry.LLMConfigRegistry = previous_registry_class
+    # A test may mutate the original class before reloading the module.
+    previous_registry_class._configs.clear()
+    previous_registry_class._configs.update(previous_configs)
+    config_registry.settings = previous_module_settings
+
+
+class DummyResponse(dict):
+    def __init__(self, content: str):
+        super().__init__({"choices": [{"message": {"content": content}}], "usage": {}})
+        self.choices = [types.SimpleNamespace(message=types.SimpleNamespace(content=content))]
+
+    def model_dump_json(self, indent: int = 2):
+        return json.dumps(self, indent=indent)
+
+    def model_dump(self):
+        return self
+
+
+class DummyArtifactManager:
+    async def create_llm_artifact(self, *args, **kwargs):
+        return None
+
+
+@pytest.mark.asyncio
+async def test_openrouter_dynamic_model(monkeypatch):
+    # config_registry's module-level registration reads aakash.config.settings
+    # directly, while LLMConfigBase.get_missing_env_vars() reads through
+    # SettingsManager.get_settings() -- normally the same object, but any test
+    # (including siblings in this file) that calls SettingsManager.set_settings()
+    # without restoring it breaks that identity. Point both at one new object so
+    # this test doesn't depend on which one happened to run last.
+    settings = Settings(
+        ENABLE_OPENROUTER=True,
+        OPENROUTER_API_KEY="key",
+        OPENROUTER_MODEL="base-model",
+        OPENROUTER_API_BASE="https://openrouter.ai/api/v1",
+        LLM_KEY="OPENROUTER",
+    )
+    SettingsManager.set_settings(settings)
+    monkeypatch.setattr(config, "settings", settings)
+
+    # Clear existing configs before reload
+    config_registry.LLMConfigRegistry._configs.clear()
+    importlib.reload(config_registry)
+
+    monkeypatch.setattr(app, "ARTIFACT_MANAGER", DummyArtifactManager())
+
+    # Mock the AsyncOpenAI client
+    async_mock = AsyncMock(return_value=DummyResponse('{"status": "ok"}'))
+    mock_client = MagicMock()
+    mock_client.chat.completions.create = async_mock
+
+    # Patch AsyncOpenAI to return our mock client
+    monkeypatch.setattr(api_handler_factory, "AsyncOpenAI", lambda **kwargs: mock_client)
+
+    base_handler = api_handler_factory.LLMAPIHandlerFactory.get_llm_api_handler("OPENROUTER")
+    override_handler = api_handler_factory.LLMAPIHandlerFactory.get_override_llm_api_handler(
+        "openrouter/other-model", default=base_handler
+    )
+
+    result = await override_handler("hi", "test")
+    assert result == {"status": "ok"}
+    called_model = async_mock.call_args.kwargs.get("model")
+    assert called_model == "other-model"
+
+
+@pytest.mark.asyncio
+async def test_openrouter_error_propagation(monkeypatch):
+    class DummyAPIError(Exception):
+        pass
+
+    settings = Settings(
+        ENABLE_OPENROUTER=True,
+        OPENROUTER_API_KEY="key",
+        OPENROUTER_MODEL="test-model",
+        LLM_KEY="OPENROUTER",
+    )
+    SettingsManager.set_settings(settings)
+    importlib.reload(config_registry)
+
+    monkeypatch.setattr(app, "ARTIFACT_MANAGER", DummyArtifactManager())
+
+    async def _raise(*args, **kwargs):
+        raise DummyAPIError()
+
+    fake_litellm = types.SimpleNamespace(
+        acompletion=_raise,
+        exceptions=types.SimpleNamespace(APIError=DummyAPIError),
+    )
+    monkeypatch.setattr(api_handler_factory, "litellm", fake_litellm)
+
+    handler = api_handler_factory.LLMAPIHandlerFactory.get_llm_api_handler("OPENROUTER")
+    with pytest.raises(api_handler_factory.LLMProviderErrorRetryableTask):
+        await handler("hi", "test")

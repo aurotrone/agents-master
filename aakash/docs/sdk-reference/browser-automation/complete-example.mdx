@@ -1,0 +1,79 @@
+---
+title: Complete Example
+slug: sdk-reference/browser-automation/complete-example
+---
+
+<CodeGroup>
+```python Python
+import asyncio
+from aakash import Aakash
+
+async def main():
+    aakash = Aakash(api_key="YOUR_API_KEY")
+    browser = await aakash.launch_cloud_browser()
+    page = await browser.get_working_page()
+
+    # Navigate with Playwright
+    await page.goto("https://app.example.com")
+
+    # Login with AI
+    await page.agent.login(
+        credential_type="aakash",
+        credential_id="cred_abc123",
+    )
+
+    # Mix Playwright and AI
+    await page.click("#billing-tab")
+    data = await page.extract(
+        "Extract all invoice numbers and amounts",
+        schema={
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "invoice_number": {"type": "string"},
+                    "amount": {"type": "string"},
+                },
+            },
+        },
+    )
+    print(data)
+
+    await browser.close()
+
+asyncio.run(main())
+```
+
+```typescript TypeScript
+import { Aakash } from "@aakash/client";
+
+const aakash = new Aakash({ apiKey: "YOUR_API_KEY" });
+const browser = await aakash.launchCloudBrowser();
+const page = await browser.getWorkingPage();
+
+// Navigate with Playwright
+await page.goto("https://app.example.com");
+
+// Login with AI
+await page.agent.login("aakash", { credentialId: "cred_abc123" });
+
+// Extract data with AI
+const data = await page.extract({
+  prompt: "Extract all invoice numbers and amounts from the billing page",
+  schema: {
+    type: "array",
+    items: {
+      type: "object",
+      properties: {
+        invoice_number: { type: "string" },
+        amount: { type: "string" },
+      },
+    },
+  },
+});
+console.log(data);
+
+// Clean up
+await browser.close();
+```
+</CodeGroup>

@@ -1,0 +1,58 @@
+"""Regression tests for the embedded mode bootstrap boundary.
+
+They do NOT require an LLM key or Playwright — they test infrastructure only.
+"""
+
+import pytest
+
+
+@pytest.mark.asyncio
+async def test_unique_llm_key_no_collision() -> None:
+    """Sequential clients (create -> close -> create again) each register their own LLM key and drop it on close."""
+    from aakash import Aakash
+    from aakash.config import settings
+    from aakash.forge.sdk.api.llm.config_registry import LLMConfigRegistry
+    from aakash.forge.sdk.api.llm.models import LLMConfig
+
+    config = LLMConfig(
+        model_name="gpt-4o-mini",
+        required_env_vars=[],
+        supports_vision=True,
+        add_assistant_prefix=False,
+    )
+
+    aakash1 = Aakash.local(use_in_memory_db=True, llm_config=config)
+    try:
+        await aakash1.get_workflows()
+        llm_key = settings.LLM_KEY
+        assert llm_key.startswith("CUSTOM_LLM_")
+        assert LLMConfigRegistry.is_registered(llm_key)
+    finally:
+        await aakash1.aclose()
+    assert not LLMConfigRegistry.is_registered(llm_key)
+
+    # The slot is free again, and the second client boots lazily on its first request with a key of its own.
+    aakash2 = Aakash.local(use_in_memory_db=True, llm_config=config)
+    try:
+        await aakash2.get_workflows()
+        second_key = settings.LLM_KEY
+        assert second_key.startswith("CUSTOM_LLM_") and second_key != llm_key
+        assert LLMConfigRegistry.is_registered(second_key)
+    finally:
+        await aakash2.aclose()
+    assert not LLMConfigRegistry.is_registered(second_key)
+    # aclose() must be idempotent.
+    await aakash2.aclose()
+
+
+@pytest.mark.asyncio
+async def test_second_client_fails_fast() -> None:
+    """Creating a second embedded client WHILE the first is still open raises."""
+    from aakash import Aakash
+
+    aakash1 = Aakash.local(use_in_memory_db=True)
+    try:
+        with pytest.raises(RuntimeError, match="already active"):
+            Aakash.local(use_in_memory_db=True)
+    finally:
+        await aakash1.aclose()

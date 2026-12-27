@@ -1,0 +1,15 @@
+# Per-Dockerfile ignore for Dockerfile.ui (overrides .dockerignore).
+# The UI image only needs the frontend source and the entrypoint script;
+# everything else in the repo is irrelevant to this build context.
+
+*
+
+!aakash-frontend
+!entrypoint-aakashui.sh
+
+# Re-exclude noise inside aakash-frontend so host-side state (a populated
+# node_modules whose .bin shims don't resolve inside Linux, a stale dist/,
+# local .env files) can't leak into the build.
+aakash-frontend/node_modules
+aakash-frontend/dist
+aakash-frontend/.env*

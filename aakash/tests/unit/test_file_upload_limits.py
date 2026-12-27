@@ -1,0 +1,61 @@
+import os
+from datetime import UTC, datetime
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+from aakash.config import settings
+from aakash.forge.sdk.workflow.models.block import FileUploadBlock, UploadToS3Block
+
+
+def test_stale_downloads_do_not_count_toward_upload_limit(tmp_path: Path) -> None:
+    started_at = datetime(2026, 1, 1, tzinfo=UTC)
+    stale = tmp_path / "stale.pdf"
+    fresh = tmp_path / "fresh.pdf"
+    stale.write_bytes(b"old")
+    fresh.write_bytes(b"new")
+    os.utime(stale, (started_at.timestamp() - 1,) * 2)
+    os.utime(fresh, (started_at.timestamp(),) * 2)
+
+    files = FileUploadBlock.model_construct()._get_files_to_upload_from_download_dir(
+        download_files_path=str(tmp_path), max_file_count=1, attempt_started_at=started_at
+    )
+
+    assert files == [str(fresh)]
+
+
+@pytest.mark.asyncio
+async def test_upload_to_s3_counts_files_not_subdirectories(tmp_path: Path) -> None:
+    run_dir = tmp_path / "wr_1"
+    run_dir.mkdir()
+    for index in range(300):
+        (run_dir / f"file_{index}.txt").touch()
+    (run_dir / "nested").mkdir()
+    upload = AsyncMock()
+    workflow_run_context = MagicMock()
+    workflow_run_context.has_parameter.return_value = False
+
+    async def execute() -> None:
+        await UploadToS3Block.model_construct(label="upload", path=str(run_dir)).execute(
+            workflow_run_id="wr_1", workflow_run_block_id="", organization_id="o_1"
+        )
+
+    with (
+        patch.object(UploadToS3Block, "get_workflow_run_context", return_value=workflow_run_context),
+        patch.object(UploadToS3Block, "format_potential_template_parameters", return_value=None),
+        patch.object(UploadToS3Block, "record_output_parameter_value", AsyncMock()),
+        patch.object(UploadToS3Block, "build_block_result", AsyncMock()),
+        patch("aakash.forge.sdk.workflow.models.block.app.STORAGE.upload_managed_file_from_path", upload),
+        patch("aakash.forge.sdk.workflow.models.block.get_download_retry_started_at", AsyncMock(return_value=None)),
+        patch("aakash.forge.sdk.workflow.models.block.aakash_context.current", return_value=None),
+        patch.object(settings, "DOWNLOAD_PATH", str(tmp_path)),
+    ):
+        await execute()
+        assert upload.await_count == 300
+
+        (run_dir / "file_300.txt").touch()
+        upload.reset_mock()
+        with pytest.raises(ValueError, match="Too many files"):
+            await execute()
+        upload.assert_not_awaited()

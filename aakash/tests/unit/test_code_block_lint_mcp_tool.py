@@ -1,0 +1,144 @@
+"""Tests for the MCP code-block lint tool."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sys
+from types import ModuleType, SimpleNamespace
+
+import pytest
+
+from aakash.cli.mcp_tools.code_block import aakash_code_block_lint
+from aakash.forge import app
+from aakash.forge.sdk.ember import code_block_preflight as code_block_preflight_module
+from aakash.forge.sdk.ember.code_block_preflight import CodeBlockScanFinding
+
+
+@pytest.fixture(autouse=True)
+def _stub_mypy_for_non_mypy_lint_contracts(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_mypy = ModuleType("mypy")
+    fake_mypy.__dict__["api"] = SimpleNamespace(run=lambda _args: ("", "", 0))
+    monkeypatch.setitem(sys.modules, "mypy", fake_mypy)
+
+
+def _has_security_error(result: dict, *, reason_code: str, surface: str | None = None) -> bool:
+    return any(
+        error["reason_code"] == reason_code and (surface is None or error["surface"] == surface)
+        for error in result["data"]["security_errors"]
+    )
+
+
+def _has_diagnostic(result: dict, *, section: str, code: str) -> bool:
+    return any(diagnostic["code"] == code for diagnostic in result["data"][section])
+
+
+@pytest.mark.asyncio
+async def test_clean_code_block_lints_ok() -> None:
+    code = 'await page.goto("https://example.com", wait_until="domcontentloaded")\nreturn {"ok": True}'
+
+    result = await aakash_code_block_lint(code=code)
+
+    assert result["ok"] is True
+    assert result["data"]["lint_ok"] is True
+    assert result["data"]["code_safety_errors"] == []
+    assert result["data"]["security_errors"] == []
+    assert result["data"]["preflight_diagnostics"] == []
+    assert "sandbox_diagnostics" not in result["data"]
+    assert result["data"]["author_time_diagnostics"] == []
+
+
+@pytest.mark.asyncio
+async def test_dunder_access_is_blocked_by_code_safety_gate() -> None:
+    result = await aakash_code_block_lint(code="x = page.__class__\nreturn {}")
+
+    assert result["ok"] is False
+    assert result["data"]["lint_ok"] is False
+    assert result["data"]["code_safety_errors"]
+    assert "private methods or attributes" in result["data"]["code_safety_errors"][0]["message"]
+
+
+@pytest.mark.asyncio
+async def test_import_is_blocked_by_code_safety_gate() -> None:
+    result = await aakash_code_block_lint(code="import os\nreturn {}")
+
+    assert result["ok"] is False
+    assert result["data"]["lint_ok"] is False
+    assert result["data"]["code_safety_errors"]
+    assert "Not allowed to import" in result["data"]["code_safety_errors"][0]["message"]
+
+
+@pytest.mark.asyncio
+async def test_page_evaluate_is_not_blocked_by_security_denylist() -> None:
+    result = await aakash_code_block_lint(code='await page.evaluate("1+1")')
+
+    assert result["data"]["security_errors"] == []
+
+
+@pytest.mark.asyncio
+async def test_page_request_is_blocked_by_security_denylist() -> None:
+    result = await aakash_code_block_lint(code='await page.request.get("https://example.com")')
+
+    assert result["ok"] is False
+    assert result["data"]["lint_ok"] is False
+    assert _has_security_error(result, reason_code="AUTHOR_PAGE_REQUEST")
+
+
+@pytest.mark.asyncio
+async def test_syntax_error_is_caught_by_preflight() -> None:
+    result = await aakash_code_block_lint(code="await page.goto(  # unbalanced paren")
+
+    assert result["ok"] is False
+    assert result["data"]["lint_ok"] is False
+    assert _has_diagnostic(result, section="preflight_diagnostics", code="SYNTAX_ERROR")
+
+
+def _install_scanner_stub(
+    monkeypatch: pytest.MonkeyPatch,
+    findings: list[CodeBlockScanFinding] | Exception,
+) -> None:
+    async def _scan(
+        code: str, *, organization_id: str | None = None, timeout_seconds: float = 3.0
+    ) -> list[CodeBlockScanFinding]:
+        if isinstance(findings, Exception):
+            raise findings
+        return findings
+
+    monkeypatch.setattr(app.AGENT_FUNCTION, "scan_code_block_source", _scan)
+
+
+@pytest.mark.asyncio
+async def test_scanner_advisory_never_echoes_matched_snippet_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    marker = "SNIPPET_MARKER_b64_payload_xyz"
+    _install_scanner_stub(monkeypatch, [CodeBlockScanFinding(rule_id="rule-id", line=1)])
+
+    result = await aakash_code_block_lint(code=f'value = "{marker}"\nreturn {{"ok": True}}')
+
+    assert marker not in json.dumps(result["data"]["author_time_diagnostics"])
+    assert marker not in json.dumps(result.get("warnings", []))
+
+
+@pytest.mark.asyncio
+async def test_scanner_error_is_silently_skipped(monkeypatch: pytest.MonkeyPatch) -> None:
+    _install_scanner_stub(monkeypatch, RuntimeError("scanner unavailable"))
+
+    result = await aakash_code_block_lint(code='await page.goto("https://example.com")\nreturn {"ok": True}')
+
+    assert result["ok"] is True
+    assert result["data"]["author_time_diagnostics"] == []
+
+
+@pytest.mark.asyncio
+async def test_scanner_timeout_is_silently_skipped(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(code_block_preflight_module, "SCANNER_ADVISORY_TIMEOUT_SECONDS", 0.05)
+
+    async def _hang(code: str) -> list[CodeBlockScanFinding]:
+        await asyncio.Event().wait()
+        return []
+
+    monkeypatch.setattr(app.AGENT_FUNCTION, "scan_code_block_source", _hang)
+
+    result = await aakash_code_block_lint(code='await page.goto("https://example.com")\nreturn {"ok": True}')
+
+    assert result["ok"] is True
+    assert result["data"]["author_time_diagnostics"] == []

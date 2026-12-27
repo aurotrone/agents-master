@@ -1,0 +1,236 @@
+"""The argument-validation middleware rejects malformed tool calls with a clear,
+structured error instead of letting FastMCP raise a raw pydantic ValidationError.
+
+Each case mirrors a real production error signature where a caller sent argument
+names that don't match the tool's contract.
+"""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+from aakash.cli.core.browser_ops import NavigateResult
+from aakash.cli.core.result import BrowserContext
+from aakash.cli.mcp_tools import browser as mcp_browser
+from aakash.cli.mcp_tools import mcp
+from aakash.cli.mcp_tools import workflow as mcp_workflow
+from aakash.cli.mcp_tools.argument_validation import _repair_argument_types, _split_comma_separated_list
+from tests.unit._mcp_browser_fakes import make_mock_page, make_aakash_page
+from tests.unit._mcp_test_helpers import patch_aakash_client
+
+
+def _structured(result: object) -> dict:
+    payload = getattr(result, "structured_content", None)
+    assert isinstance(payload, dict), f"expected structured content dict, got {result!r}"
+    return payload
+
+
+async def _call(tool_name: str, arguments: dict) -> dict:
+    result = await mcp.call_tool(tool_name, arguments)
+    return _structured(result)
+
+
+def _awaited_kwargs(mock: AsyncMock) -> dict:
+    awaited = mock.await_args
+    assert awaited is not None
+    return dict(awaited.kwargs)
+
+
+def _mock_navigation(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    page = make_aakash_page(make_mock_page())
+    context = BrowserContext(mode="cloud_session", session_id="pbs_test")
+    monkeypatch.setattr(mcp_browser, "get_page", AsyncMock(return_value=(page, context)))
+    navigate = AsyncMock(return_value=NavigateResult(url="https://example.com", title="Example"))
+    monkeypatch.setattr(mcp_browser, "do_navigate", navigate)
+    return navigate
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("tool_name", "arguments", "unsupported", "missing"),
+    [
+        ("aakash_get_errors", {"run_id": "wr_1"}, ["run_id"], []),
+        ("aakash_get_errors", {"workflow_run_id": "wr_1"}, ["workflow_run_id"], []),
+        ("aakash_wait", {"seconds": "3", "reason": "login"}, ["reason", "seconds"], []),
+        ("aakash_execute", {"tools": [{"tool": "navigate"}]}, ["tools"], ["steps"]),
+        ("aakash_script_get_code", {"workflow_id": "wpid_1"}, ["workflow_id"], ["script_id"]),
+        (
+            "aakash_workflow_run",
+            {"workflow_id": "wpid_1", "max_steps": 5, "timeout": 2700},
+            ["max_steps", "timeout"],
+            [],
+        ),
+    ],
+)
+async def test_bad_arguments_rejected_with_structured_error(
+    tool_name: str, arguments: dict, unsupported: list[str], missing: list[str]
+) -> None:
+    payload = await _call(tool_name, arguments)
+
+    assert payload["ok"] is False
+    error = payload["error"]
+    assert error["code"] == "INVALID_INPUT"
+    details = error["details"]
+    assert details["unsupported_arguments"] == unsupported
+    assert details["missing_required_arguments"] == missing
+    # The rejection names the accepted arguments so the model can self-correct.
+    assert details["expected_arguments"]
+    for bad in unsupported:
+        assert bad not in details["expected_arguments"]
+
+
+@pytest.mark.asyncio
+async def test_valid_argument_shape_is_not_blocked() -> None:
+    """A validly-shaped call is not short-circuited by the middleware.
+
+    ``aakash_get_errors`` accepts ``text``; with no browser session it fails
+    downstream, but with a tool-owned error (not the middleware's INVALID_INPUT
+    unsupported-argument rejection), proving the pre-check let it through.
+    """
+    payload = await _call("aakash_get_errors", {"text": "boom"})
+
+    error = payload.get("error")
+    if error is not None:
+        assert "unsupported_arguments" not in error.get("details", {})
+
+
+@pytest.mark.asyncio
+async def test_workflow_run_list_bare_status_string_is_wrapped_into_list_before_validation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    list_runs = AsyncMock(return_value=[])
+    monkeypatch.setattr(mcp_workflow, "list_workflow_runs_raw", list_runs)
+
+    payload = await _call("aakash_workflow_run_list", {"workflow_id": "wpid_test", "status": "completed"})
+
+    assert payload["ok"] is True
+    assert _awaited_kwargs(list_runs)["status"] == ["completed"]
+
+
+@pytest.mark.asyncio
+async def test_workflow_run_object_parameters_are_json_encoded_before_validation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_client = SimpleNamespace(
+        run_workflow=AsyncMock(return_value=SimpleNamespace(run_id="wr_test", status="queued"))
+    )
+    patch_aakash_client(monkeypatch, fake_client)
+    workflow_parameters = {"account_id": "acct_1", "reference": "REF-0001"}
+
+    payload = await _call("aakash_workflow_run", {"workflow_id": "wpid_test", "parameters": workflow_parameters})
+
+    assert payload["ok"] is True
+    assert _awaited_kwargs(fake_client.run_workflow)["parameters"] == workflow_parameters
+
+
+@pytest.mark.asyncio
+async def test_comma_separated_string_is_not_split_for_unapproved_list_parameter() -> None:
+    tool = await mcp.get_tool("aakash_file_upload")
+    arguments = {"file_paths": "/tmp/Last, First.pdf"}
+
+    _repair_argument_types("aakash_file_upload", tool, arguments)
+
+    assert arguments["file_paths"] == "/tmp/Last, First.pdf"
+
+
+@pytest.mark.parametrize(
+    "value",
+    ['["terminated","failed"]', "terminated,,failed", ""],
+)
+def test_csv_list_repair_leaves_structured_or_ambiguous_strings_for_other_validation(value: str) -> None:
+    assert _split_comma_separated_list(value) == value
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("public_dns")
+async def test_navigate_timeout_at_millisecond_threshold_is_not_scaled(monkeypatch: pytest.MonkeyPatch) -> None:
+    navigate = _mock_navigation(monkeypatch)
+
+    payload = await _call("aakash_navigate", {"url": "https://example.com", "timeout": 1000})
+
+    assert payload["ok"] is True
+    assert _awaited_kwargs(navigate)["timeout"] == 1000
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("timeout", "expected_timeout", "expected_error"),
+    [
+        (60, 60000, None),
+        (90, None, "timeout is in milliseconds (1000-60000); got 90 - for seconds, use 1-60"),
+        (100, None, "timeout is in milliseconds (1000-60000); got 100 - for seconds, use 1-60"),
+        (500, None, "timeout is in milliseconds (1000-60000); got 500 - for seconds, use 1-60"),
+    ],
+)
+async def test_click_timeout_repairs_valid_seconds_and_rejects_ambiguous_values_at_mcp_dispatch(
+    monkeypatch: pytest.MonkeyPatch, timeout: int, expected_timeout: int | None, expected_error: str | None
+) -> None:
+    click = AsyncMock(return_value="#submit")
+    page = make_aakash_page(make_mock_page())
+    page.click = click
+    context = BrowserContext(mode="cloud_session", session_id="pbs_test")
+    monkeypatch.setattr(mcp_browser, "get_page", AsyncMock(return_value=(page, context)))
+
+    payload = await _call("aakash_click", {"selector": "#submit", "selector_mode": "direct", "timeout": timeout})
+
+    if expected_error is not None:
+        assert payload["ok"] is False
+        assert payload["error"]["code"] == "INVALID_INPUT"
+        assert payload["error"]["message"] == expected_error
+        assert payload["error"]["hint"] == "For seconds, pass 1-60; otherwise provide milliseconds from 1000-60000."
+        click.assert_not_awaited()
+    else:
+        assert payload["ok"] is True
+        assert _awaited_kwargs(click)["timeout"] == expected_timeout
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("tool_name", "argument", "sent", "expected"),
+    [
+        # Sub-floor values on millisecond-named parameters are interpreted as seconds.
+        ("aakash_navigate_extract_and_screenshot", "timeout", 45, 45000),
+        ("aakash_navigate_and_screenshot", "timeout", 30, 30000),
+        ("aakash_click", "timeout", 10, 10000),
+        ("aakash_wait", "poll_interval_ms", 5, 5000),
+        ("aakash_tab_wait_for_new", "timeout_ms", 20, 20000),
+        ("aakash_open_tabs", "per_tab_timeout_ms", 15, 15000),
+        # Second- and minute-denominated parameters mean what they say and must survive untouched.
+        ("aakash_browser_session_create", "timeout", 5, 5),
+        ("aakash_run_task", "timeout_seconds", 45, 45),
+        ("aakash_workflow_run", "timeout_seconds", 30, 30),
+        ("aakash_login", "timeout_seconds", 60, 60),
+        # Seconds are converted only when the result fits the schema's millisecond range.
+        ("aakash_click", "timeout", 45, 45000),
+        ("aakash_click", "timeout", 60, 60000),
+    ],
+)
+async def test_timeout_repair_rescales_millisecond_parameters_only(
+    tool_name: str, argument: str, sent: int, expected: int
+) -> None:
+    tool = await mcp.get_tool(tool_name)
+    arguments = {argument: sent}
+
+    _repair_argument_types(tool_name, tool, arguments)
+
+    assert arguments[argument] == expected
+
+
+@pytest.mark.asyncio
+async def test_out_of_schema_value_gets_structured_error_instead_of_raising(monkeypatch: pytest.MonkeyPatch) -> None:
+    list_runs = AsyncMock(return_value=[])
+    monkeypatch.setattr(mcp_workflow, "list_workflow_runs_raw", list_runs)
+
+    # SKY-15319: page below the tool's documented 1-based minimum. Before the fix, FastMCP's own
+    # pydantic validation raised fastmcp.exceptions.ValidationError out of call_next, uncaught here.
+    payload = await _call("aakash_workflow_run_list", {"workflow_id": "wpid_test", "page": 0})
+
+    assert payload["ok"] is False
+    error = payload["error"]
+    assert error["code"] == "INVALID_INPUT"
+    assert "page" in error["message"]
+    assert "aakash_workflow_run_list" in error["hint"]
+    list_runs.assert_not_awaited()

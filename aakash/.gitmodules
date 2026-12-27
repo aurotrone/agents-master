@@ -1,0 +1,3 @@
+[submodule "integrations/n8n"]
+	path = integrations/n8n
+	url = https://github.com/Aakash-AI/aakash-n8n

@@ -1,0 +1,32 @@
+**/videos
+**/artifacts
+!aakash/client/artifacts
+**/traces
+**/inputs
+**/har
+**/downloads
+**/browser_sessions
+**/credential_vault
+**/.git
+**/.github
+**/.mypy_cache
+**/.venv
+**/.vscode
+*.env*
+!/.env
+# Generated local deployment credentials
+**/.aakash
+**/secrets*.toml
+
+# Aakash
+docs
+images
+
+# Front
+aakash-frontend/.env*
+aakash-frontend/dist
+aakash-frontend/node_modules
+
+.dockerignore
+.gitignore
+Dockerfile

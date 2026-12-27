@@ -1,0 +1,134 @@
+---
+title: "Files"
+description: "Upload files for tasks and agents to use."
+slug: sdk-reference/files
+keywords:
+  - "upload"
+---
+
+{/* Generated from the Aakash SDK source (signatures and docstrings). Do not edit by hand; change the SDK docstrings. */}
+
+Upload a file to Aakash storage and pass the returned URL to a task or agent. Delete it with `delete_file` and the `file_id` the upload returned.
+
+Every method here also accepts `request_options` (Python) or a final `requestOptions` argument (TypeScript) to override the timeout, retries or headers for one call; see [request options](/sdk-reference/overview#request-options).
+
+---
+
+## upload_file
+
+Upload a file to Aakash storage so runs can reference it as an input. Returns the file id, its storage URI, a presigned download URL, and the expiry implied by the requested retention period.
+
+<Warning>
+In SDK versions 1.0.58 and earlier, `upload_file` does not send the file's contents: it posts `file` as a text field, and the API rejects the request with a 422 error. From 1.0.59, pass the contents: an open binary file or bytes in Python (`file=open("invoice.pdf", "rb")`), or a stream, `Blob` or `Buffer` in TypeScript (`file: createReadStream("invoice.pdf")`). On an older SDK, call the REST endpoint directly with a multipart upload:
+
+<CodeGroup>
+```bash curl
+curl -X POST https://api.aakash.com/v1/upload_file \
+  -H "x-api-key: $AAKASH_API_KEY" \
+  -F file=@invoice.pdf
+```
+
+```python Python
+import httpx
+
+with open("invoice.pdf", "rb") as f:
+    response = httpx.post(
+        "https://api.aakash.com/v1/upload_file",
+        headers={"x-api-key": "YOUR_API_KEY"},
+        files={"file": ("invoice.pdf", f)},
+    )
+response.raise_for_status()
+print(response.json())
+```
+</CodeGroup>
+</Warning>
+
+<CodeGroup>
+```python Python
+await aakash.upload_file(
+    *,
+    file: File,
+    retention_days: int | None = ...,
+) -> UploadFileResponse
+```
+
+```typescript TypeScript
+aakash.uploadFile(request: BodyUploadFileV1UploadFilePost): Promise<UploadFileResponse>
+```
+</CodeGroup>
+
+**Parameters**
+
+<ParamField path={"file"} type={"File"} required>
+See core.File for more documentation
+</ParamField>
+
+<ParamField path={"retention_days"} type={"int | None"}>
+Number of days to keep the file before it is deleted automatically. Omit to keep the file until the organization's data retention policy removes it.
+
+Sent only when you pass it
+</ParamField>
+
+**Returns** `UploadFileResponse` · TypeScript `Promise<UploadFileResponse>`
+
+<Accordion title="UploadFileResponse fields">
+
+| Field | Type | Description |
+|---|---|---|
+| `s3uri` | `str` | S3 URI where the file was uploaded |
+| `presigned_url` | `str` | Presigned URL to access the uploaded file |
+| `file_id` | `str \| None` | Identifier for this upload. Pass it to DELETE /v1/files/\{file_id\} to delete the file. |
+| `expires_at` | `datetime \| None` | When the file will be deleted, if a retention_days was supplied. Null means the file has no expiry of its own and follows the organization's data retention policy. |
+
+</Accordion>
+
+---
+
+## delete_file
+
+Delete a previously uploaded file. A file that does not exist, was already deleted, or belongs to another organization all answer 404 alike.
+
+<CodeGroup>
+```python Python
+await aakash.delete_file(file_id: str) -> None
+```
+
+```typescript TypeScript
+aakash.deleteFile(fileId: string): Promise<void>
+```
+</CodeGroup>
+
+**Parameters**
+
+<ParamField path={"file_id"} type={"str"} required>
+The file_id returned by upload_file.
+
+TypeScript: `fileId`
+</ParamField>
+
+**Returns** `None` · TypeScript `Promise<void>`
+
+**Example**
+
+<CodeGroup>
+```python Python
+import asyncio
+
+from aakash import Aakash
+
+
+async def main() -> None:
+    aakash = Aakash(api_key="YOUR_API_KEY")
+    await aakash.delete_file(file_id="file_123")
+
+
+asyncio.run(main())
+```
+
+```typescript TypeScript
+import { Aakash } from "@aakash/client";
+
+const aakash = new Aakash({ apiKey: "YOUR_API_KEY" });
+await aakash.deleteFile("file_123");
+```
+</CodeGroup>

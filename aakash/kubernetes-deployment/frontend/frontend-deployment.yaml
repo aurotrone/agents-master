@@ -1,0 +1,50 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aakash-frontend
+  namespace: aakash
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: aakash-frontend
+  template:
+    metadata:
+      labels:
+        app: aakash-frontend
+    spec:
+      containers:
+        - name: aakash-frontend
+          image: public.ecr.aws/aakash/aakash-ui:latest
+          ports:
+            - containerPort: 8080
+            - containerPort: 9090
+          envFrom:
+            - secretRef:
+                name: aakash-frontend-env
+          volumeMounts:
+            - name: artifacts
+              mountPath: /data/artifacts
+            - name: videos
+              mountPath: /data/videos
+            - name: har
+              mountPath: /data/har
+            - name: credentials
+              mountPath: /app/.aakash
+      volumes:
+        - name: artifacts
+          hostPath:
+            path: /data/artifacts
+            type: DirectoryOrCreate
+        - name: videos
+          hostPath:
+            path: /data/videos
+            type: DirectoryOrCreate
+        - name: har
+          hostPath:
+            path: /data/har
+            type: DirectoryOrCreate
+        - name: credentials
+          hostPath:
+            path: /app/.aakash
+            type: DirectoryOrCreate

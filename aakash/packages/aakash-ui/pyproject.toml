@@ -1,0 +1,22 @@
+[project]
+name = "aakash-ui"
+version = "1.0.60"
+description = "Prebuilt Aakash UI assets for the Aakash CLI"
+authors = [{ name = "Aakash AI", email = "info@aakash.com" }]
+requires-python = ">=3.11,<3.14"
+readme = "README.md"
+
+[tool.hatch.build]
+packages = ["aakash_ui"]
+
+[tool.hatch.build.targets.wheel]
+include = ["aakash_ui"]
+artifacts = ["aakash_ui/dist/**"]
+
+[tool.hatch.build.targets.sdist]
+include = ["aakash_ui", "README.md"]
+artifacts = ["aakash_ui/dist/**"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
