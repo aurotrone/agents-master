@@ -1,0 +1,14 @@
+services:
+  kun-zero:
+    container_name: kun-zero
+    image: aurotrone/kun-zero:latest
+    volumes:
+      - ./kun-zero:/kun-zero
+    ports:
+      - "50080:80"
+    ulimits:
+      nofile:
+        soft: 65535
+        hard: 65535
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
